@@ -266,3 +266,8 @@ svg { width: 24px; height: 24px; }
 
 /* durante la trascrizione la barra in basso non serve */
 body:has(#processing.active) .bottom-nav { display: none; }
+
+.sheet-actions.left { justify-content: flex-start; margin-top: 6px; }
+#cloudFields { margin-top: 16px; }
+#cloudFields[hidden] { display: none; }
+.sheet input#cloudKeyInput { font-family: ui-monospace, Consolas, monospace; font-size: 14px; }

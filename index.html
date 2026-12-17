@@ -30,6 +30,7 @@
     <symbol id="i-offline" viewBox="0 0 48 48"><path d="M14 33a9 9 0 0 1 1-18 12 12 0 0 1 22 3 8 8 0 0 1-1 15z" fill="#4DD9A6"/><path d="M24 19v11m-5-4 5 5 5-5" fill="none" stroke="#0F3D33" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-archive" viewBox="0 0 48 48"><path d="M7 15a4 4 0 0 1 4-4h9l4 4h13a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4H11a4 4 0 0 1-4-4z" fill="currentColor"/></symbol>
     <symbol id="i-cloud" viewBox="0 0 48 48"><path d="M14 35a9 9 0 0 1 1-18 12 12 0 0 1 22 3 8 8 0 0 1-1 15z" fill="none" stroke="#7FB2FF" stroke-width="3.5"/><path d="M20 27l4-4 4 4M24 23v9" fill="none" stroke="#7FB2FF" stroke-width="3" stroke-linecap="round"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 48 48"><path d="M27 5L11 27h11l-3 16 18-24H26z" fill="url(#gIcon)"/></symbol>
     <symbol id="i-help" viewBox="0 0 48 48"><circle cx="24" cy="24" r="16" fill="none" stroke="#FF7FB1" stroke-width="3.5"/><path d="M19 19a5 5 0 1 1 7 5c-2 1-2 2-2 4" fill="none" stroke="#FF7FB1" stroke-width="3.5" stroke-linecap="round"/><circle cx="24" cy="33" r="2.2" fill="#FF7FB1"/></symbol>
     <symbol id="i-gear" viewBox="0 0 24 24"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.5 7.5 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.6 7.6 0 0 0 1.7-1l2.4 1 2-3.4zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></symbol>
     <symbol id="i-home" viewBox="0 0 24 24"><path fill="currentColor" d="M3 11.2 12 4l9 7.2V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
@@ -80,7 +81,7 @@
       <div class="tiles">
         <button class="tile" id="preloadBtn"><span class="tile-icon"><svg><use href="#i-offline"/></svg></span><span class="tile-label">Prepara offline</span><span class="tile-value" id="offlineValue">Da fare</span></button>
         <button class="tile" data-nav="archive"><span class="tile-icon archive-icon"><svg><use href="#i-archive"/></svg></span><span class="tile-label">Archivio</span><span class="tile-value" id="archiveCount">0</span></button>
-        <button class="tile" id="onlineBtn"><span class="tile-icon"><svg><use href="#i-cloud"/></svg></span><span class="tile-label">Versione online</span><span class="tile-value">YouTube, Drive</span></button>
+        <button class="tile" data-open="engineSheet"><span class="tile-icon"><svg><use href="#i-bolt"/></svg></span><span class="tile-label">Motore</span><span class="tile-value" id="engineValue">Dispositivo</span></button>
         <button class="tile" data-open="helpSheet"><span class="tile-icon"><svg><use href="#i-help"/></svg></span><span class="tile-label">Guida</span><span class="tile-value">Come funziona</span></button>
       </div>
 
@@ -160,6 +161,29 @@
     </div>
   </div>
 
+  <div class="sheet tall" id="engineSheet" role="dialog" aria-label="Motore di trascrizione">
+    <div class="grab"></div>
+    <h3>Motore di trascrizione</h3>
+    <div class="options" id="engineOptions">
+      <button class="opt" data-engine="device"><span>Dispositivo · offline<small>Nel telefono o nel PC, senza internet e senza limiti. Più lento sui telefoni.</small></span><span class="check"></span></button>
+      <button class="opt" data-engine="cloud"><span>Online veloce · Cloudflare<small>Whisper Large v3 Turbo sui server di Cloudflare. Molto più veloce, gratis fino a circa 3 ore e mezza di audio al giorno.</small></span><span class="check"></span></button>
+    </div>
+    <div id="cloudFields">
+      <label class="field">Indirizzo del tuo server Cloudflare
+        <input type="url" id="cloudUrlInput" placeholder="https://loadscribe.tuonome.workers.dev" autocomplete="off">
+      </label>
+      <label class="field">Chiave segreta
+        <input type="url" id="cloudKeyInput" placeholder="incolla o genera la chiave" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="sheet-actions left">
+        <button class="btn ghost small" id="genKeyBtn">Genera chiave</button>
+        <button class="btn ghost small" id="copyKeyBtn">Copia chiave</button>
+        <button class="btn primary small" id="testCloudBtn">Prova collegamento</button>
+      </div>
+      <p class="note">Senza internet Loadscribe usa automaticamente il motore del dispositivo. La guida per creare il server è nel file <b>CLOUDFLARE.md</b>.</p>
+    </div>
+  </div>
+
   <div class="sheet" id="langSheet" role="dialog" aria-label="Lingua">
     <div class="grab"></div>
     <h3>Lingua dell'audio</h3>
@@ -202,6 +226,7 @@
       <li><b>Prima volta:</b> tocca <i>Prepara offline</i> con il Wi-Fi. L'app scarica il motore di trascrizione e lo salva nel dispositivo.</li>
       <li><b>Poi</b> funziona anche senza internet: scegli un file, registra o incolla un link diretto.</li>
       <li><b>File lunghi:</b> l'app li divide da sola nei punti di silenzio e li trascrive parte per parte. Tieni lo schermo acceso.</li>
+      <li><b>Motore:</b> <i>Dispositivo</i> funziona offline e senza limiti; <i>Online veloce</i> usa il tuo server Cloudflare gratuito ed è molto più rapido (guida nel file CLOUDFLARE.md).</li>
       <li><b>Qualità:</b> <i>Massima</i> usa Whisper Large v3 Turbo, il più preciso. Funziona al meglio su PC con Chrome o Edge e su telefoni recenti.</li>
       <li><b>Video molto pesanti sul telefono:</b> se l'app non riesce a leggerli, convertili prima in MP3 (il formato più leggero da gestire).</li>
       <li><b>Se qualcosa va storto:</b> Impostazioni → <i>Registro errori</i> → <i>Copia</i>, e incolla il testo a chi ti aiuta.</li>

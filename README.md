@@ -13,6 +13,7 @@ App di trascrizione **gratuita**, che funziona **offline** su **Android** e **Wi
 - Elimina le frasi ripetute in loop, divide il testo in paragrafi a fine frase e mostra il testo mentre viene trascritto.
 - Esporta in **TXT, Word, PDF, SRT, VTT, Markdown, JSON**, oppure tutto insieme in uno ZIP.
 - Ha un **archivio** salvato nel dispositivo e un **registro errori** da copiare o salvare.
+- **Online veloce (facoltativo):** trascrive con Whisper Large v3 Turbo sui server di **Cloudflare**, gratis fino a circa 3 ore e mezza di audio al giorno. Usa un server tuo, protetto da chiave. Guida: **CLOUDFLARE.md**.
 
 ## 1. Pubblicarla gratis con GitHub Pages
 Tutti i file sono nella stessa cartella, senza sottocartelle, quindi il caricamento dal telefono è semplice.
@@ -28,7 +29,7 @@ Tutti i file sono nella stessa cartella, senza sottocartelle, quindi il caricame
 - **Windows (Chrome o Edge):** apri l'indirizzo, poi premi l'icona **Installa** nella barra degli indirizzi.
 
 ## 3. Prepararla per l'uso offline (una volta sola)
-Con il Wi-Fi tocca **Prepara offline**: l'app scarica il motore e lo salva nel dispositivo.
+Con il Wi-Fi tocca **Prepara offline**: l'app scarica soltanto i file del modello e li salva nel dispositivo, senza caricarli in memoria. Se il download si interrompe, riprende dai file mancanti.
 
 | Qualità | Spazio indicativo |
 |---|---|
@@ -51,9 +52,11 @@ Da quel momento trascrive **senza internet**. Internet serve solo per scaricare 
 | `index.html`, `style.css` | interfaccia |
 | `app.js` | logica dell'app, lettura dell'audio, suddivisione, archivio, registro |
 | `worker.js` | motore di trascrizione Whisper (WebGPU / WASM) |
+| `models.js` | elenco dei modelli e download separato per l'uso offline |
 | `exporters.js`, `zip.js` | creazione dei file TXT, Word, PDF, SRT, VTT, MD, JSON e ZIP |
 | `store.js` | archivio nel dispositivo |
 | `sw.js` | funzionamento offline e multi-thread |
+| `cloudflare-worker.js`, `CLOUDFLARE.md` | ponte e guida per la modalità Online veloce |
 | `manifest.webmanifest`, `icon*` | installazione e icona |
 
 Licenza MIT.

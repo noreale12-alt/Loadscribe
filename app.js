@@ -34,7 +34,7 @@ function deviceReport() {
     `Scheda video (WebGPU): ${gpu.webgpu ? 'sì' : 'no'} · 16 bit: ${gpu.f16 ? 'sì' : 'no'}`,
     `Multi-thread: ${self.crossOriginIsolated ? 'sì' : 'no'} · core: ${navigator.hardwareConcurrency || '?'} · RAM: ${navigator.deviceMemory ? navigator.deviceMemory + ' GB' : '?'}`,
     `Qualità: ${settings.quality} → ${resolveQuality()} · motore attivo: ${engineInfo ? engineInfo.key + ' su ' + engineInfo.device : 'non caricato'}`,
-    `Lingua: ${settings.lang || 'auto'} · Online: ${navigator.onLine ? 'sì' : 'no'}`,
+    `Lingua: ${settings.lang || 'auto'} · Online: ${navigator.onLine ? 'sì' : 'no'} · Motore scelto: ${settings.engine === 'cloud' ? 'online veloce (' + (settings.cloudUrl || 'non configurato') + ')' : 'dispositivo'}`,
     '─'.repeat(40),
   ].join('\n');
 }
@@ -67,6 +67,7 @@ const QUALITIES = {
 const DEFAULTS = {
   lang: 'it', quality: 'auto', timestamps: false, formats: ['txt', 'docx', 'pdf'],
   onlineUrl: 'https://trascrivitutto.streamlit.app', offlineReady: null,
+  engine: 'device', cloudUrl: '', cloudKey: '',
 };
 let settings = { ...DEFAULTS };
 try { settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('loadscribe') || '{}') }; } catch (_) {}
@@ -136,9 +137,15 @@ function renderSettings() {
   $('#tsValue').textContent = settings.timestamps ? 'Sì' : 'No';
   $('#formatsValue').textContent = settings.formats.map((k) => FORMATS[k].label.replace('Sottotitoli ', '')).join('·') || 'Nessuno';
   $('#offlineValue').textContent = settings.offlineReady === q ? 'Pronto ✓' : 'Da fare';
+  const cloud = settings.engine === 'cloud';
   const pill = $('#enginePill');
-  pill.textContent = gpu.webgpu ? 'Scheda video' : 'Processore';
-  pill.classList.toggle('warn', !gpu.webgpu);
+  pill.textContent = cloud ? 'Online veloce' : gpu.webgpu ? 'Scheda video' : 'Processore';
+  pill.classList.toggle('warn', !cloud && !gpu.webgpu);
+  $('#engineValue').textContent = cloud ? 'Online veloce' : 'Dispositivo';
+  $$('#engineOptions [data-engine]').forEach((b) => b.classList.toggle('selected', b.dataset.engine === settings.engine));
+  $('#cloudFields').hidden = !cloud;
+  $('#cloudUrlInput').value = settings.cloudUrl;
+  $('#cloudKeyInput').value = settings.cloudKey;
   $('#onlineUrlInput').value = settings.onlineUrl;
 
   $('#langOptions').innerHTML = LANGS.map(([c, n]) =>
@@ -172,8 +179,111 @@ $('#tsToggle').addEventListener('click', () => {
 });
 $('#onlineUrlInput').addEventListener('change', (e) => { settings.onlineUrl = e.target.value.trim() || DEFAULTS.onlineUrl; saveSettings(); });
 const openOnline = () => window.open(settings.onlineUrl, '_blank', 'noopener');
-$('#onlineBtn').addEventListener('click', openOnline);
 $('#linkOnlineBtn').addEventListener('click', openOnline);
+
+/* ------------------------------------------------------------------ Scelta del motore */
+$('#engineOptions').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-engine]'); if (!b) return;
+  settings.engine = b.dataset.engine; saveSettings(); renderSettings();
+  logInfo('Motore scelto:', settings.engine === 'cloud' ? 'online veloce' : 'dispositivo');
+  if (settings.engine === 'device') closeSheets();
+});
+$('#cloudUrlInput').addEventListener('change', (e) => {
+  let v = e.target.value.trim().replace(/\/+$/, '');
+  if (v && !/^https?:\/\//i.test(v)) v = 'https://' + v;
+  settings.cloudUrl = v; saveSettings(); renderSettings();
+});
+$('#cloudKeyInput').addEventListener('change', (e) => { settings.cloudKey = e.target.value.trim(); saveSettings(); });
+$('#genKeyBtn').addEventListener('click', () => {
+  if (settings.cloudKey && !confirm('Generare una nuova chiave? Dovrai aggiornarla anche su Cloudflare.')) return;
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  settings.cloudKey = 'ls_' + [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  saveSettings(); renderSettings(); toast('Chiave generata: copiala e incollala su Cloudflare');
+});
+$('#copyKeyBtn').addEventListener('click', async () => {
+  if (!settings.cloudKey) return toast('Prima genera o incolla una chiave');
+  try { await navigator.clipboard.writeText(settings.cloudKey); toast('Chiave copiata'); }
+  catch (_) { $('#cloudKeyInput').select(); toast('Tieni premuto sulla chiave e scegli Copia'); }
+});
+$('#testCloudBtn').addEventListener('click', async () => {
+  settings.cloudUrl = $('#cloudUrlInput').value.trim().replace(/\/+$/, '');
+  settings.cloudKey = $('#cloudKeyInput').value.trim(); saveSettings();
+  if (!settings.cloudUrl || !settings.cloudKey) return toast('Inserisci indirizzo e chiave');
+  try {
+    const r = await fetch(settings.cloudUrl, { headers: { 'X-Loadscribe-Key': settings.cloudKey } });
+    const data = await r.json().catch(() => ({}));
+    if (r.ok && data.ok) { logInfo('Server Cloudflare collegato:', data.model); toast('Collegato ✓ Il server Cloudflare risponde'); }
+    else throw new Error(data.error || 'HTTP ' + r.status);
+  } catch (e) {
+    showError(`Il server non risponde correttamente: ${e.message}. Controlla indirizzo, chiave e i passaggi della guida CLOUDFLARE.md.`, e);
+  }
+});
+
+/* ------------------------------------------------------------------ Trascrizione online (Cloudflare) */
+function encodeWav(samples) {
+  const buf = new ArrayBuffer(44 + samples.length * 2);
+  const v = new DataView(buf);
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + samples.length * 2, true); str(8, 'WAVE');
+  str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, SR, true); v.setUint32(28, SR * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, 'data'); v.setUint32(40, samples.length * 2, true);
+  for (let i = 0, o = 44; i < samples.length; i++, o += 2) {
+    const x = Math.max(-1, Math.min(1, samples[i]));
+    v.setInt16(o, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+const blobToBase64 = (blob) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result).split(',')[1]);
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(blob);
+});
+
+class DailyLimitError extends Error {}
+
+async function cloudTranscribe(samples, language) {
+  const body = await blobToBase64(encodeWav(samples));
+  let lastErr;
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      const r = await fetch(settings.cloudUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain', 'X-Loadscribe-Key': settings.cloudKey, 'X-Language': language || '' },
+        body,
+      });
+      const data = await r.json().catch(() => ({ error: 'risposta non valida (HTTP ' + r.status + ')' }));
+      if (r.ok && !data.error) {
+        const dur = samples.length / SR;
+        const segs = (data.segments || []).map((x) => ({
+          start: Math.min(x.start ?? 0, dur), end: Math.min(x.end ?? dur, dur), text: (x.text || '').trim(),
+        })).filter((x) => x.text);
+        return segs.length ? segs : (data.text?.trim() ? [{ start: 0, end: dur, text: data.text.trim() }] : []);
+      }
+      const msg = data.error || 'HTTP ' + r.status;
+      if (r.status === 401) throw Object.assign(new Error('La chiave del server non corrisponde: controllala in Motore e su Cloudflare.'), { fatal: true });
+      if (/neuron|daily|4006/i.test(msg)) throw new DailyLimitError('Hai finito i minuti gratuiti di oggi su Cloudflare (circa 3 ore e mezza al giorno). Si azzerano all\'01:00 italiana (alle 02:00 con l\'ora legale): intanto puoi usare il motore Dispositivo.');
+      lastErr = new Error(msg);
+      logError(`Server: tentativo ${attempt}/4 non riuscito`, msg);
+    } catch (e) {
+      if (e.fatal || e instanceof DailyLimitError) throw e;
+      lastErr = e;
+      logError(`Rete: tentativo ${attempt}/4 non riuscito`, e);
+    }
+    await new Promise((res) => setTimeout(res, 1500 * attempt * attempt));
+  }
+  throw new Error('Il server Cloudflare non risponde: ' + (lastErr?.message || 'errore sconosciuto'));
+}
+
+/** Esegue i lavori in parallelo (al massimo `n` insieme). */
+async function runPool(items, n, fn) {
+  let next = 0;
+  const workers = Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (next < items.length) { const i = next++; await fn(items[i], i); }
+  });
+  await Promise.all(workers);
+}
 
 /* ------------------------------------------------------------------ Motore (worker) */
 let worker = null;
@@ -323,7 +433,9 @@ async function* readAudio(file) {
   const isMp3 = /\.mp3$/i.test(file.name) || file.type === 'audio/mpeg';
   const PIECE = 3 * 1024 * 1024; // ~3 MB di MP3 ≈ 3 minuti a 128 kbps
   if (isMp3 && file.size > PIECE * 1.3) {
-    let offset = 0, n = 0;
+    // Ogni pezzo viene chiuso nella pausa più vicina alla fine: la parte restante passa
+    // al pezzo successivo, così nessuna parola viene spezzata a metà.
+    let offset = 0, n = 0, carry = null;
     const tot = Math.ceil(file.size / PIECE);
     for (let pos = 0; pos < file.size; pos += PIECE) {
       n++;
@@ -331,9 +443,15 @@ async function* readAudio(file) {
       const buf = await file.slice(pos, Math.min(file.size, pos + PIECE)).arrayBuffer();
       let samples;
       try { samples = await decodeToMono(buf); } catch (e) { logError(`Pezzo ${n} non leggibile, lo salto`, e); continue; }
-      yield { samples, offset };
-      offset += samples.length / SR;
+      if (carry) { const joined = new Float32Array(carry.length + samples.length); joined.set(carry); joined.set(samples, carry.length); samples = joined; }
+      const last = pos + PIECE >= file.size;
+      if (last || samples.length < SR * 30) { yield { samples, offset }; offset += samples.length / SR; carry = null; continue; }
+      const cut = quietestPoint(samples, samples.length - 15 * SR, samples.length - SR / 2);
+      yield { samples: samples.subarray(0, cut), offset };
+      offset += cut / SR;
+      carry = samples.slice(cut);
     }
+    if (carry?.length) yield { samples: carry, offset };
     return;
   }
   logInfo('Leggo il file intero');
@@ -348,6 +466,19 @@ async function* readAudio(file) {
   }
   logInfo(`Audio letto: ${(samples.length / SR / 60).toFixed(1)} minuti`);
   yield { samples, offset: 0 };
+}
+
+/** Punto più silenzioso tra due posizioni (in campioni). */
+function quietestPoint(samples, from, to) {
+  const frame = Math.round(SR * 0.04);
+  from = Math.max(0, Math.round(from)); to = Math.min(samples.length - frame, Math.round(to));
+  let best = to, bestE = Infinity;
+  for (let s = from; s < to; s += frame) {
+    let e = 0;
+    for (let i = s; i < s + frame; i++) e += samples[i] * samples[i];
+    if (e < bestE) { bestE = e; best = s + (frame >> 1); }
+  }
+  return best;
 }
 
 /** Punti di taglio nelle pause: blocchi di massimo 30 secondi (la finestra nativa di Whisper),
@@ -386,6 +517,66 @@ const stage = (t, d = '') => { $('#procStage').textContent = t; $('#procDetail')
 const fmtMB = (b) => `${(b / 1048576).toFixed(0)} MB`;
 const fmtEta = (s) => (s > 5400 ? `~${Math.round(s / 3600)} h` : s > 90 ? `~${Math.round(s / 60)} min` : `~${Math.max(1, Math.round(s))} s`);
 
+async function transcribeOnline(file, title) {
+  stage('Leggo l\'audio…');
+  setProgress(0);
+  const total = (await mediaDuration(file)) || 0;
+  logInfo(`File: "${file.name}" · ${(file.size / 1048576).toFixed(1)} MB · durata ${total ? ts(total, ',', false) : 'sconosciuta'} · online`);
+  const lang = settings.lang || null;
+  const segments = [];
+  let done = 0, blocks = 0;
+  const t0 = performance.now();
+
+  // Sempre 3 blocchi in viaggio: mentre il server lavora, l'app legge già il pezzo successivo.
+  const inflight = new Set();
+  let failure = null;
+  const sendBlock = async (part, start) => {
+    const n = ++blocks;
+    if (n === 1 || n % 5 === 0) logInfo(`Invio il blocco ${n} (da ${ts(start, ',', false)})`);
+    const segs = await cloudTranscribe(part, lang);
+    for (const x of segs) segments.push({ start: start + x.start, end: start + x.end, text: x.text });
+    done += part.length / SR;
+    const elapsed = (performance.now() - t0) / 1000;
+    const rate = done / Math.max(elapsed, 0.1);
+    setProgress(total ? (done / total) * 100 : Math.min(95, done / 6),
+      total ? `${fmtEta((total - done) / rate)} · ${rate.toFixed(0)}×` : `${rate.toFixed(0)}×`);
+    stage('Trascrivo online…', `${ts(done, ',', false)} di ${total ? ts(total, ',', false) : '?'} · Cloudflare`);
+    segments.sort((x, y) => x.start - y.start);
+    $('#liveText').textContent = segments.slice(-12).map((x) => x.text).join(' ');
+  };
+  const launch = async (part, start) => {
+    while (inflight.size >= 3) await Promise.race(inflight);
+    if (failure) throw failure;
+    if (cancelled) throw new Error('annullato');
+    const p = sendBlock(part, start).catch((e) => { failure ??= e; }).finally(() => inflight.delete(p));
+    inflight.add(p);
+  };
+
+  for await (const { samples, offset } of readAudio(file)) {
+    // blocchi di circa 2 minuti tagliati nelle pause
+    const cuts = silenceCuts(samples, 105, 12, 119);
+    for (let i = 0; i < cuts.length - 1; i++) {
+      await launch(samples.subarray(cuts[i], cuts[i + 1]), offset + cuts[i] / SR);
+    }
+    if (failure) break;
+  }
+  await Promise.all(inflight);
+  if (failure) throw failure;
+
+  segments.sort((x, y) => x.start - y.start);
+  const clean = cleanSegments(segments);
+  if (!clean.length) throw new Error('Non ho trovato parlato in questo file.');
+  const rec = {
+    id: String(Date.now()), title, source: file.name,
+    duration: total || clean[clean.length - 1].end,
+    language: lang || 'automatica', model: 'Online veloce', createdAt: Date.now(), segments: clean,
+  };
+  await store.save(rec);
+  logInfo(`Completato online: ${clean.length} segmenti in ${((performance.now() - t0) / 1000).toFixed(0)} s`);
+  setProgress(100, 'fatto');
+  openResult(rec);
+}
+
 async function transcribeFile(file, title) {
   if (busy) return toast('Attendi la fine della trascrizione in corso');
   busy = true; cancelled = false;
@@ -396,6 +587,15 @@ async function transcribeFile(file, title) {
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (_) {}
 
   try {
+    let useCloud = settings.engine === 'cloud' && !!settings.cloudUrl && !!settings.cloudKey;
+    if (settings.engine === 'cloud' && !useCloud) toast('Server Cloudflare non configurato: uso il motore del dispositivo', 4500);
+    if (useCloud && !navigator.onLine) { useCloud = false; toast('Sei offline: uso il motore del dispositivo', 4500); }
+    if (useCloud) {
+      logInfo('Motore: online veloce (Cloudflare)');
+      markBusy(`trascrizione online di "${file.name}"`);
+      await transcribeOnline(file, title);
+      return;
+    }
     stage('Preparo il motore…');
     const info = await ensureEngine((ev) => {
       if (ev.kind === 'download') {
