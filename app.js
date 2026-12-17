@@ -1,0 +1,665 @@
+// Loadscribe – interfaccia e flusso di lavoro.
+import { FORMATS, exportFile, exportZip, cleanSegments, paragraphs, fullText, ts } from './exporters.js';
+import * as store from './store.js';
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+const SR = 16000;
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
+
+/* ------------------------------------------------------------------ Registro */
+const LOG_KEY = 'loadscribe-log';
+const LOG_MAX = 400;
+let logLines = [];
+try { logLines = JSON.parse(localStorage.getItem(LOG_KEY) || '[]'); } catch (_) {}
+function log(level, ...parts) {
+  const msg = parts.map((p) => (p instanceof Error ? `${p.name}: ${p.message}${p.stack ? '\n' + p.stack.split('\n').slice(1, 4).join('\n') : ''}`
+    : typeof p === 'object' ? JSON.stringify(p) : String(p))).join(' ');
+  const line = `${new Date().toLocaleTimeString('it-IT')} [${level}] ${msg}`;
+  logLines.push(line);
+  if (logLines.length > LOG_MAX) logLines = logLines.slice(-LOG_MAX);
+  try { localStorage.setItem(LOG_KEY, JSON.stringify(logLines)); } catch (_) {}
+  (level === 'ERRORE' ? console.error : console.log)('[Loadscribe]', line);
+}
+const logInfo = (...p) => log('info', ...p);
+const logError = (...p) => log('ERRORE', ...p);
+window.addEventListener('error', (e) => logError('Errore pagina:', e.message, `${e.filename || ''}:${e.lineno || ''}`));
+window.addEventListener('unhandledrejection', (e) => logError('Promessa non gestita:', e.reason));
+
+function deviceReport() {
+  return [
+    `Loadscribe – registro del ${new Date().toLocaleString('it-IT')}`,
+    `Browser: ${navigator.userAgent}`,
+    `Scheda video (WebGPU): ${gpu.webgpu ? 'sì' : 'no'} · 16 bit: ${gpu.f16 ? 'sì' : 'no'}`,
+    `Multi-thread: ${self.crossOriginIsolated ? 'sì' : 'no'} · core: ${navigator.hardwareConcurrency || '?'} · RAM: ${navigator.deviceMemory ? navigator.deviceMemory + ' GB' : '?'}`,
+    `Qualità: ${settings.quality} → ${resolveQuality()} · motore attivo: ${engineInfo ? engineInfo.key + ' su ' + engineInfo.device : 'non caricato'}`,
+    `Lingua: ${settings.lang || 'auto'} · Online: ${navigator.onLine ? 'sì' : 'no'}`,
+    '─'.repeat(40),
+  ].join('\n');
+}
+const fullLog = () => deviceReport() + '\n' + (logLines.join('\n') || '(vuoto)');
+
+function showError(message, err) {
+  logError(message, err || '');
+  $('#errorText').textContent = message;
+  openSheet('errorSheet');
+}
+
+/* ------------------------------------------------------------------ Impostazioni */
+const LANGS = [
+  ['it', 'Italiano'], ['en', 'Inglese'], ['es', 'Spagnolo'], ['fr', 'Francese'], ['de', 'Tedesco'],
+  ['pt', 'Portoghese'], ['ro', 'Romeno'], ['sq', 'Albanese'], ['ar', 'Arabo'], ['uk', 'Ucraino'],
+  ['ru', 'Russo'], ['pl', 'Polacco'], ['zh', 'Cinese'], ['', 'Rilevamento automatico'],
+];
+const QUALITIES = {
+  auto: ['Automatica', 'Sceglie il massimo che il dispositivo regge'],
+  turbo: ['Massima', 'Whisper Large v3 Turbo · circa 1 GB · consigliata su PC'],
+  small: ['Alta', 'Whisper Small · circa 250–500 MB · ottima sui telefoni'],
+  base: ['Veloce', 'Whisper Base · circa 80–150 MB · per telefoni datati'],
+};
+const DEFAULTS = {
+  lang: 'it', quality: 'auto', timestamps: false, formats: ['txt', 'docx', 'pdf'],
+  onlineUrl: 'https://trascrivitutto.streamlit.app', offlineReady: null,
+};
+let settings = { ...DEFAULTS };
+try { settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('loadscribe') || '{}') }; } catch (_) {}
+const saveSettings = () => { try { localStorage.setItem('loadscribe', JSON.stringify(settings)); } catch (_) {} };
+
+let gpu = { webgpu: false, f16: false };
+
+async function detectGpu() {
+  try {
+    if (!navigator.gpu) return { webgpu: false, f16: false };
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    return adapter ? { webgpu: true, f16: adapter.features.has('shader-f16') } : { webgpu: false, f16: false };
+  } catch (_) { return { webgpu: false, f16: false }; }
+}
+
+function resolveQuality() {
+  if (settings.quality !== 'auto') return settings.quality;
+  if (gpu.webgpu && gpu.f16 && !IS_ANDROID) return 'turbo';
+  if (gpu.webgpu) return 'small';
+  return IS_ANDROID ? 'base' : 'small';
+}
+
+/* ------------------------------------------------------------------ Navigazione */
+function show(id) {
+  $$('.screen').forEach((s) => s.classList.toggle('active', s.id === id));
+  $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.nav === id));
+  window.scrollTo({ top: 0 });
+  if (id === 'archive') renderArchive();
+  if (id === 'home') renderRecent();
+}
+let busy = false;
+document.addEventListener('click', (e) => {
+  const nav = e.target.closest('[data-nav]');
+  if (nav && !busy) { closeSheets(); show(nav.dataset.nav); }
+  const open = e.target.closest('[data-open]');
+  if (open) openSheet(open.dataset.open);
+  if (e.target.closest('[data-close]') || e.target.id === 'scrim') closeSheets();
+});
+
+function openSheet(id) {
+  closeSheets();
+  if (id === 'settingsSheet') refreshStorageInfo();
+  if (id === 'logSheet') { $('#logBox').textContent = fullLog(); requestAnimationFrame(() => { $('#logBox').scrollTop = 1e9; }); }
+  $('#scrim').classList.add('show');
+  $('#' + id).classList.add('show');
+}
+function closeSheets() {
+  $$('.sheet.show').forEach((s) => s.classList.remove('show'));
+  $('#scrim').classList.remove('show');
+  if (recorder?.state === 'recording') stopRecording();
+}
+
+let toastTimer;
+function toast(msg, ms = 2800) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+/* ------------------------------------------------------------------ Valori in Home */
+function renderSettings() {
+  $('#langValue').textContent = (LANGS.find(([c]) => c === settings.lang) || LANGS[0])[1];
+  const q = resolveQuality();
+  $('#qualityValue').textContent = settings.quality === 'auto' ? `Auto · ${QUALITIES[q][0]}` : QUALITIES[q][0];
+  $('#tsValue').textContent = settings.timestamps ? 'Sì' : 'No';
+  $('#formatsValue').textContent = settings.formats.map((k) => FORMATS[k].label.replace('Sottotitoli ', '')).join('·') || 'Nessuno';
+  $('#offlineValue').textContent = settings.offlineReady === q ? 'Pronto ✓' : 'Da fare';
+  const pill = $('#enginePill');
+  pill.textContent = gpu.webgpu ? 'Scheda video' : 'Processore';
+  pill.classList.toggle('warn', !gpu.webgpu);
+  $('#onlineUrlInput').value = settings.onlineUrl;
+
+  $('#langOptions').innerHTML = LANGS.map(([c, n]) =>
+    `<button class="opt ${c === settings.lang ? 'selected' : ''}" data-lang="${c}"><span>${n}</span><span class="check"></span></button>`).join('');
+  $('#qualityOptions').innerHTML = Object.entries(QUALITIES).map(([k, [n, d]]) =>
+    `<button class="opt ${k === settings.quality ? 'selected' : ''}" data-quality="${k}"><span>${n}<small>${d}</small></span><span class="check"></span></button>`).join('');
+  $('#formatOptions').innerHTML = Object.entries(FORMATS).map(([k, f]) =>
+    `<button class="opt ${settings.formats.includes(k) ? 'selected' : ''}" data-format="${k}"><span>${f.label} <small>.${f.ext}</small></span><span class="check"></span></button>`).join('');
+  $('#deviceNote').textContent = gpu.webgpu
+    ? `Questo dispositivo usa la scheda video${gpu.f16 ? ' (modalità veloce a 16 bit)' : ''}: trascrizione accelerata.`
+    : 'Questo browser non offre la scheda video all\'app: si usa il processore, più lento. Su Android e Windows usa Chrome o Edge aggiornati.';
+}
+
+$('#langOptions').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-lang]'); if (!b) return;
+  settings.lang = b.dataset.lang; saveSettings(); renderSettings(); closeSheets();
+});
+$('#qualityOptions').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-quality]'); if (!b) return;
+  settings.quality = b.dataset.quality; saveSettings(); renderSettings(); closeSheets();
+});
+$('#formatOptions').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-format]'); if (!b) return;
+  const k = b.dataset.format;
+  settings.formats = settings.formats.includes(k) ? settings.formats.filter((x) => x !== k) : [...settings.formats, k];
+  saveSettings(); renderSettings();
+});
+$('#tsToggle').addEventListener('click', () => {
+  settings.timestamps = !settings.timestamps; saveSettings(); renderSettings();
+  toast(settings.timestamps ? 'Minutaggi inclusi nel testo' : 'Minutaggi esclusi dal testo');
+});
+$('#onlineUrlInput').addEventListener('change', (e) => { settings.onlineUrl = e.target.value.trim() || DEFAULTS.onlineUrl; saveSettings(); });
+const openOnline = () => window.open(settings.onlineUrl, '_blank', 'noopener');
+$('#onlineBtn').addEventListener('click', openOnline);
+$('#linkOnlineBtn').addEventListener('click', openOnline);
+
+/* ------------------------------------------------------------------ Motore (worker) */
+let worker = null;
+let loadedKey = null;
+let engineInfo = null; // modello e dispositivo effettivamente in uso
+let msgId = 0;
+const pending = new Map();
+let onEngineEvent = () => {};
+
+function getWorker() {
+  if (worker) return worker;
+  worker = new Worker('./worker.js', { type: 'module' });
+  worker.onmessage = (ev) => {
+    const m = ev.data;
+    if (m.id && pending.has(m.id)) {
+      const { resolve, reject } = pending.get(m.id);
+      pending.delete(m.id);
+      m.ok ? resolve(m.result) : reject(new Error(m.error));
+    } else {
+      onEngineEvent(m);
+    }
+  };
+  worker.onerror = (e) => {
+    logError('Errore nel motore:', e.message || 'sconosciuto', e.filename ? `${e.filename}:${e.lineno}` : '');
+    for (const { reject } of pending.values()) reject(new Error(e.message || 'Errore del motore'));
+    pending.clear(); worker = null; loadedKey = null; engineInfo = null;
+  };
+  return worker;
+}
+function call(type, payload = {}, transfer = []) {
+  return new Promise((resolve, reject) => {
+    const id = ++msgId;
+    pending.set(id, { resolve, reject });
+    getWorker().postMessage({ id, type, ...payload }, transfer);
+  });
+}
+
+async function ensureEngine(onEvent) {
+  const key = resolveQuality();
+  if (loadedKey === key && engineInfo) return engineInfo;
+  const files = new Map();
+  onEngineEvent = (m) => {
+    if (m.type === 'download') {
+      files.set(m.file, m);
+      let loaded = 0, total = 0;
+      for (const f of files.values()) { loaded += f.loaded; total += f.total; }
+      onEvent?.({ kind: 'download', loaded, total });
+    } else if (m.type === 'status') { logInfo('Motore:', m.text); onEvent?.({ kind: 'status', text: m.text }); }
+  };
+  logInfo(`Carico il motore: richiesto ${key}`);
+  const info = await call('load', { key, allowWasmTurbo: !IS_ANDROID });
+  logInfo(`Motore pronto: ${info.key} su ${info.device}, thread ${info.threads}`);
+  loadedKey = key;
+  engineInfo = info;
+  settings.offlineReady = key; saveSettings();
+  try { await navigator.storage?.persist?.(); } catch (_) {}
+  if (info.key !== key) toast(`Uso il modello ${QUALITIES[info.key][0].toLowerCase()}: quello scelto non è supportato qui.`, 4500);
+  return info;
+}
+
+/* ------------------------------------------------------------------ Lettura audio */
+async function decodeToMono(arrayBuffer) {
+  const ctx = new OfflineAudioContext(1, 1, SR);
+  const audio = await ctx.decodeAudioData(arrayBuffer);
+  if (audio.numberOfChannels === 1) return audio.getChannelData(0);
+  const out = new Float32Array(audio.length);
+  for (let c = 0; c < audio.numberOfChannels; c++) {
+    const d = audio.getChannelData(c);
+    for (let i = 0; i < d.length; i++) out[i] += d[i];
+  }
+  for (let i = 0; i < out.length; i++) out[i] /= audio.numberOfChannels;
+  return out;
+}
+
+function mediaDuration(file) {
+  return new Promise((resolve) => {
+    const el = document.createElement(file.type.startsWith('video') ? 'video' : 'audio');
+    const url = URL.createObjectURL(file);
+    const done = (v) => { URL.revokeObjectURL(url); resolve(Number.isFinite(v) ? v : 0); };
+    el.preload = 'metadata';
+    el.onloadedmetadata = () => done(el.duration);
+    el.onerror = () => done(0);
+    setTimeout(() => done(0), 8000);
+    el.src = url;
+  });
+}
+
+/** Legge il file a pezzi: gli MP3 grandi vengono divisi senza caricarli tutti in memoria. */
+async function* readAudio(file) {
+  const isMp3 = /\.mp3$/i.test(file.name) || file.type === 'audio/mpeg';
+  const PIECE = 16 * 1024 * 1024;
+  if (isMp3 && file.size > PIECE * 1.5) {
+    let offset = 0;
+    for (let pos = 0; pos < file.size; pos += PIECE) {
+      const buf = await file.slice(pos, Math.min(file.size, pos + PIECE)).arrayBuffer();
+      let samples;
+      try { samples = await decodeToMono(buf); } catch (_) { continue; }
+      yield { samples, offset };
+      offset += samples.length / SR;
+    }
+    return;
+  }
+  let samples;
+  try {
+    samples = await decodeToMono(await file.arrayBuffer());
+  } catch (e) {
+    throw new Error(
+      e?.name === 'EncodingError' || /decode/i.test(e?.message || '')
+        ? 'Questo formato non è leggibile dal browser. Convertilo in MP3 e riprova.'
+        : 'Memoria insufficiente per questo file. Convertilo in MP3 (più leggero) e riprova.');
+  }
+  yield { samples, offset: 0 };
+}
+
+/** Punti di taglio nei silenzi, circa ogni `target` secondi. */
+function silenceCuts(samples, target = 120, search = 8) {
+  const cuts = [0];
+  const frame = Math.round(SR * 0.05);
+  let pos = 0;
+  while (samples.length - pos > (target + 30) * SR) {
+    const center = pos + target * SR;
+    let best = center, bestE = Infinity;
+    for (let s = center - search * SR; s < center + search * SR; s += frame) {
+      let e = 0;
+      for (let i = s; i < s + frame; i++) e += samples[i] * samples[i];
+      if (e < bestE) { bestE = e; best = s + (frame >> 1); }
+    }
+    cuts.push(best);
+    pos = best;
+  }
+  cuts.push(samples.length);
+  return cuts;
+}
+
+/* ------------------------------------------------------------------ Elaborazione */
+let cancelled = false;
+let wakeLock = null;
+
+function setProgress(p, eta) {
+  const v = Math.max(0, Math.min(100, p));
+  $('#ring').style.setProperty('--p', v.toFixed(1));
+  $('#ringPct').textContent = `${Math.floor(v)}%`;
+  $('#ringEta').textContent = eta || '—';
+}
+const stage = (t, d = '') => { $('#procStage').textContent = t; $('#procDetail').textContent = d; };
+const fmtMB = (b) => `${(b / 1048576).toFixed(0)} MB`;
+const fmtEta = (s) => (s > 5400 ? `~${Math.round(s / 3600)} h` : s > 90 ? `~${Math.round(s / 60)} min` : `~${Math.max(1, Math.round(s))} s`);
+
+async function transcribeFile(file, title) {
+  if (busy) return toast('Attendi la fine della trascrizione in corso');
+  busy = true; cancelled = false;
+  show('processing');
+  $('#procTitle').textContent = title;
+  $('#liveText').textContent = '';
+  setProgress(0);
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (_) {}
+
+  try {
+    stage('Preparo il motore…');
+    const info = await ensureEngine((ev) => {
+      if (ev.kind === 'download') {
+        setProgress((ev.loaded / ev.total) * 100, 'download');
+        stage('Scarico il motore (solo la prima volta)…', `${fmtMB(ev.loaded)} di ${fmtMB(ev.total)}`);
+      } else stage(ev.text);
+    });
+
+    stage('Leggo l\'audio…');
+    setProgress(0);
+    const total = (await mediaDuration(file)) || 0;
+    logInfo(`File: "${file.name}" · ${(file.size / 1048576).toFixed(1)} MB · tipo ${file.type || '?'} · durata ${total ? ts(total, ',', false) : 'sconosciuta'}`);
+    const segments = [];
+    let done = 0;
+    const t0 = performance.now();
+    const lang = settings.lang || null;
+
+    for await (const { samples, offset } of readAudio(file)) {
+      const cuts = silenceCuts(samples);
+      for (let i = 0; i < cuts.length - 1; i++) {
+        if (cancelled) throw new Error('annullato');
+        const part = samples.slice(cuts[i], cuts[i + 1]);
+        const partStart = offset + cuts[i] / SR;
+        const partLen = part.length / SR;
+        stage('Trascrivo…', total ? `${ts(partStart, ',', false)} di ${ts(total, ',', false)}` : `da ${ts(partStart, ',', false)}`);
+        let chunks;
+        try {
+          chunks = await call('transcribe', { audio: part, language: lang }, [part.buffer]);
+        } catch (err) {
+          throw new Error(`Errore nella parte da ${ts(partStart, ',', false)}: ${err.message}`);
+        }
+        for (const c of chunks) {
+          segments.push({ start: partStart + c.start, end: partStart + (c.end ?? partLen), text: c.text });
+        }
+        done += partLen;
+        const elapsed = (performance.now() - t0) / 1000;
+        const pct = total ? (done / total) * 100 : Math.min(95, done / 6);
+        const rate = done / Math.max(elapsed, 0.1); // secondi di audio al secondo
+        setProgress(pct, total ? `${fmtEta((total - done) / rate)} · ${rate.toFixed(1)}×` : `${rate.toFixed(1)}×`);
+        $('#liveText').textContent = segments.slice(-12).map((s) => s.text).join(' ');
+      }
+    }
+
+    const clean = cleanSegments(segments);
+    if (!clean.length) throw new Error('Non ho trovato parlato in questo file.');
+    const rec = {
+      id: String(Date.now()),
+      title,
+      source: file.name,
+      duration: total || clean[clean.length - 1].end,
+      language: lang || 'automatica',
+      model: QUALITIES[info.key]?.[0] || info.key,
+      createdAt: Date.now(),
+      segments: clean,
+    };
+    await store.save(rec);
+    logInfo(`Completato: ${clean.length} segmenti in ${((performance.now() - t0) / 1000).toFixed(0)} s`);
+    setProgress(100, 'fatto');
+    openResult(rec);
+  } catch (e) {
+    show('home');
+    if (e.message !== 'annullato') showError(e.message, e);
+    else { logInfo('Trascrizione annullata'); toast('Trascrizione annullata'); }
+  } finally {
+    busy = false;
+    try { await wakeLock?.release(); } catch (_) {}
+    wakeLock = null;
+  }
+}
+
+$('#cancelBtn').addEventListener('click', () => { cancelled = true; stage('Annullo dopo la parte in corso…'); });
+document.addEventListener('visibilitychange', async () => {
+  if (busy && document.visibilityState === 'visible' && !wakeLock) {
+    try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (_) {}
+  }
+});
+
+/* ------------------------------------------------------------------ Sorgenti */
+$('#pickFileBtn').addEventListener('click', () => $('#fileInput').click());
+$('#fileInput').addEventListener('change', async (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  for (const f of files) {
+    await transcribeFile(f, f.name.replace(/\.[^.]+$/, ''));
+    if (cancelled) break;
+  }
+});
+
+function normalizeLink(url) {
+  if (/dropbox\.com/.test(url)) url = url.replace(/([?&])dl=0/, '$1dl=1').replace('www.dropbox.com', 'dl.dropboxusercontent.com');
+  return url;
+}
+$('#linkGoBtn').addEventListener('click', async () => {
+  const raw = $('#linkInput').value.trim();
+  if (!/^https?:\/\//i.test(raw)) return toast('Incolla un link che inizia con https://');
+  if (/youtube\.com|youtu\.be|drive\.google|docs\.google/i.test(raw)) {
+    toast('YouTube e Google Drive funzionano solo nella versione online: la apro.', 4000);
+    return openOnline();
+  }
+  closeSheets();
+  try {
+    const resp = await fetch(normalizeLink(raw));
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const type = resp.headers.get('content-type') || '';
+    if (type.includes('text/html')) throw new Error('il link porta a una pagina, non a un file');
+    const total = +resp.headers.get('content-length') || 0;
+    const reader = resp.body.getReader();
+    const parts = []; let got = 0;
+    toast('Scarico il file…');
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value); got += value.length;
+      if (total) $('#toast').textContent = `Scarico il file… ${Math.round((got / total) * 100)}%`;
+    }
+    let name = decodeURIComponent(new URL(raw).pathname.split('/').pop() || 'audio');
+    const cd = resp.headers.get('content-disposition');
+    const m = cd && /filename\*?=(?:UTF-8'')?"?([^";]+)/i.exec(cd);
+    if (m) name = decodeURIComponent(m[1]);
+    const file = new File(parts, name, { type: type || 'application/octet-stream' });
+    await transcribeFile(file, name.replace(/\.[^.]+$/, ''));
+  } catch (e) {
+    showError(`Non riesco a scaricare questo link (${e.message}). Il sito potrebbe bloccare le app: prova la versione online.`, e);
+  }
+});
+
+/* ------------------------------------------------------------------ Registrazione */
+let recorder = null, recChunks = [], recStart = 0, recTimer = null;
+async function startRecording() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    recorder = new MediaRecorder(stream);
+    recChunks = [];
+    recorder.ondataavailable = (e) => e.data.size && recChunks.push(e.data);
+    recorder.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      clearInterval(recTimer);
+      $('#recDot').classList.remove('on');
+      $('#recBtn').textContent = 'Avvia';
+      if (!recChunks.length) return;
+      const type = recorder.mimeType || 'audio/webm';
+      const name = `Registrazione ${new Date().toLocaleString('it-IT').replace(/[/:]/g, '-')}`;
+      const file = new File(recChunks, `${name}.${type.includes('mp4') ? 'm4a' : 'webm'}`, { type });
+      $('#scrim').classList.remove('show');
+      $$('.sheet.show').forEach((s) => s.classList.remove('show'));
+      await transcribeFile(file, name);
+    };
+    recorder.start(1000);
+    recStart = Date.now();
+    $('#recDot').classList.add('on');
+    $('#recBtn').textContent = 'Ferma e trascrivi';
+    recTimer = setInterval(() => { $('#recTime').textContent = ts((Date.now() - recStart) / 1000, ',', false).slice(3); }, 500);
+  } catch (e) {
+    showError('Microfono non disponibile: controlla i permessi del browser.', e);
+  }
+}
+function stopRecording() { if (recorder?.state === 'recording') recorder.stop(); }
+$('#recBtn').addEventListener('click', () => (recorder?.state === 'recording' ? stopRecording() : startRecording()));
+
+/* ------------------------------------------------------------------ Risultato */
+let current = null;
+function esc(t) { return t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])); }
+
+function openResult(rec) {
+  current = rec;
+  $('#resTitle').textContent = rec.title;
+  $('#resMeta').textContent = `${ts(rec.duration, ',', false)} · ${rec.language} · qualità ${String(rec.model).toLowerCase()} · ${new Date(rec.createdAt).toLocaleString('it-IT')}`;
+  $('#resText').innerHTML = paragraphs(rec.segments).map((p) =>
+    `<p>${settings.timestamps ? `<span class="t">${ts(p.start, ',', false)}</span>` : ''}${esc(p.text)}</p>`).join('');
+  const keys = settings.formats.length ? settings.formats : Object.keys(FORMATS);
+  $('#formatButtons').innerHTML = keys.map((k) =>
+    `<button class="fmt-btn" data-fmt="${k}">⬇ ${FORMATS[k].label}<small>.${FORMATS[k].ext}</small></button>`).join('');
+  show('result');
+}
+
+function downloadBlob({ name, blob }) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+$('#formatButtons').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-fmt]'); if (!b || !current) return;
+  try { downloadBlob(await exportFile(current, b.dataset.fmt, settings.timestamps)); logInfo('Esportato', b.dataset.fmt); }
+  catch (err) { showError('Esportazione non riuscita: ' + err.message, err); }
+});
+$('#zipBtn').addEventListener('click', async () => {
+  if (!current) return;
+  const keys = settings.formats.length ? settings.formats : ['txt'];
+  try { downloadBlob(await exportZip(current, keys, settings.timestamps)); logInfo('Esportato ZIP', keys.join(',')); }
+  catch (err) { showError('Esportazione non riuscita: ' + err.message, err); }
+});
+$('#copyBtn').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(fullText(current)); toast('Testo copiato'); }
+  catch (_) { toast('Copia non riuscita'); }
+});
+$('#shareBtn').addEventListener('click', async () => {
+  if (!current) return;
+  try {
+    const f = await exportFile(current, settings.formats[0] || 'txt', settings.timestamps);
+    const file = new File([f.blob], f.name, { type: f.blob.type });
+    if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file], title: current.title });
+    else if (navigator.share) await navigator.share({ title: current.title, text: fullText(current) });
+    else { await navigator.clipboard.writeText(fullText(current)); toast('Condivisione non disponibile: testo copiato'); }
+  } catch (_) { /* annullata dall'utente */ }
+});
+
+/* ------------------------------------------------------------------ Archivio */
+function itemHtml(r) {
+  const words = r.segments.reduce((n, s) => n + s.text.split(/\s+/).length, 0);
+  return `<div class="item" data-id="${r.id}">
+    <div class="item-badge">${(r.language || '··').slice(0, 2).toUpperCase()}</div>
+    <button class="item-body" data-open-id="${r.id}">
+      <div class="item-title">${esc(r.title)}</div>
+      <div class="item-sub">${ts(r.duration, ',', false)} · ${words} parole · ${new Date(r.createdAt).toLocaleDateString('it-IT')}</div>
+    </button>
+    <button class="icon-btn" data-del="${r.id}" aria-label="Elimina"><svg><use href="#i-trash"/></svg></button>
+  </div>`;
+}
+async function renderArchive() {
+  const all = await store.list().catch(() => []);
+  $('#archiveList').innerHTML = all.map(itemHtml).join('');
+  $('#archiveEmpty').hidden = all.length > 0;
+  $('#archiveCount').textContent = all.length;
+}
+async function renderRecent() {
+  const all = await store.list().catch(() => []);
+  $('#archiveCount').textContent = all.length;
+  $('#recentWrap').hidden = !all.length;
+  $('#recentList').innerHTML = all.slice(0, 3).map(itemHtml).join('');
+}
+document.addEventListener('click', async (e) => {
+  const o = e.target.closest('[data-open-id]');
+  if (o) { const r = await store.get(o.dataset.openId); if (r) openResult(r); }
+  const d = e.target.closest('[data-del]');
+  if (d && confirm('Eliminare questa trascrizione dal dispositivo?')) {
+    await store.remove(d.dataset.del); renderArchive(); renderRecent();
+  }
+});
+
+/* ------------------------------------------------------------------ Offline */
+$('#preloadBtn').addEventListener('click', async () => {
+  if (busy) return;
+  busy = true;
+  show('processing');
+  $('#procTitle').textContent = 'Preparazione per l\'uso offline';
+  $('#liveText').textContent = '';
+  setProgress(0);
+  try {
+    stage('Controllo il dispositivo…');
+    const info = await ensureEngine((ev) => {
+      if (ev.kind === 'download') {
+        setProgress((ev.loaded / ev.total) * 100, fmtMB(ev.total));
+        stage('Scarico il motore di trascrizione…', `${fmtMB(ev.loaded)} di ${fmtMB(ev.total)}`);
+      } else stage(ev.text);
+    });
+    await fetch('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js', { mode: 'cors' }).catch(() => {});
+    setProgress(100, 'pronto');
+    toast(`Pronto: Loadscribe ora funziona anche senza internet${info ? ` (${info.device === 'webgpu' ? 'scheda video' : 'processore'})` : ''}.`, 5000);
+  } catch (e) {
+    show('home');
+    showError(e.message, e);
+  } finally {
+    busy = false;
+    if ($('#processing').classList.contains('active')) show('home');
+    renderSettings();
+  }
+});
+
+async function refreshStorageInfo() {
+  try {
+    const { usage, quota } = await navigator.storage.estimate();
+    const persisted = await navigator.storage.persisted?.();
+    $('#storageInfo').textContent = `Spazio usato dall'app: ${fmtMB(usage)} su ${fmtMB(quota)} disponibili.` +
+      (persisted ? ' Dati protetti dalla pulizia automatica.' : '');
+  } catch (_) { $('#storageInfo').textContent = 'Spazio usato: non disponibile.'; }
+}
+$('#clearModelsBtn').addEventListener('click', async () => {
+  if (!confirm('Eliminare i modelli scaricati? Le trascrizioni restano. Servirà internet per riscaricarli.')) return;
+  for (const k of await caches.keys()) if (k.includes('transformers')) await caches.delete(k);
+  worker?.terminate(); worker = null; loadedKey = null; engineInfo = null;
+  settings.offlineReady = null; saveSettings(); renderSettings(); refreshStorageInfo();
+  toast('Modelli eliminati');
+});
+
+/* ------------------------------------------------------------------ Pulsanti registro */
+async function copyLog() {
+  try { await navigator.clipboard.writeText(fullLog()); toast('Registro copiato: incollalo dove ti serve'); }
+  catch (_) {
+    // ripiego: seleziona il testo così si può copiare a mano
+    openSheet('logSheet');
+    const r = document.createRange(); r.selectNodeContents($('#logBox'));
+    const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    toast('Tieni premuto sul testo selezionato e scegli Copia');
+  }
+}
+$('#logCopyBtn').addEventListener('click', copyLog);
+$('#errCopyBtn').addEventListener('click', copyLog);
+$('#logSaveBtn').addEventListener('click', () => downloadBlob({
+  name: `loadscribe-registro-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.txt`,
+  blob: new Blob([fullLog()], { type: 'text/plain' }),
+}));
+$('#logClearBtn').addEventListener('click', () => {
+  logLines = []; try { localStorage.removeItem(LOG_KEY); } catch (_) {}
+  $('#logBox').textContent = fullLog(); toast('Registro svuotato');
+});
+
+/* ------------------------------------------------------------------ Avvio */
+async function registerSW() {
+  if (!('serviceWorker' in navigator)) return;
+  try {
+    await navigator.serviceWorker.register('./sw.js');
+    // Il service worker abilita il multi-thread (isolamento): serve un solo ricaricamento iniziale.
+    if (!self.crossOriginIsolated && !sessionStorage.getItem('ls-reloaded')) {
+      await navigator.serviceWorker.ready;
+      if (navigator.serviceWorker.controller || (await navigator.serviceWorker.getRegistration())?.active) {
+        sessionStorage.setItem('ls-reloaded', '1');
+        location.reload();
+      }
+    }
+  } catch (e) { logError('Service worker non registrato:', e); }
+}
+
+(async function init() {
+  renderSettings();
+  renderRecent();
+  registerSW();
+  gpu = await detectGpu();
+  renderSettings();
+  logInfo(`Avvio · WebGPU ${gpu.webgpu ? 'sì' : 'no'} · 16 bit ${gpu.f16 ? 'sì' : 'no'} · multi-thread ${self.crossOriginIsolated ? 'sì' : 'no'}`);
+  // App aperta da "Condividi" o file di un'altra app (se supportato)
+  if ('launchQueue' in window) {
+    window.launchQueue.setConsumer(async (params) => {
+      for (const h of params.files || []) { const f = await h.getFile(); await transcribeFile(f, f.name.replace(/\.[^.]+$/, '')); }
+    });
+  }
+})();

@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1B1D40">
+  <meta name="description" content="Loadscribe: trascrivi audio e video direttamente sul tuo dispositivo, anche offline.">
+  <title>Loadscribe</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+  <link rel="modulepreload" href="app.js">
+</head>
+<body>
+  <!-- Icone riutilizzabili -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <linearGradient id="gIcon" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#FF9A3C"/><stop offset=".5" stop-color="#FF3D7F"/><stop offset="1" stop-color="#9B5CFF"/>
+      </linearGradient>
+    </defs>
+    <symbol id="i-file" viewBox="0 0 48 48"><rect x="7" y="9" width="34" height="30" rx="5" fill="#fff"/><path d="M20 17v14l11-7z" fill="#FF3D7F"/><rect x="31" y="27" width="12" height="14" rx="3" fill="#FFD3E2"/><path d="M35 33h4M35 36h4" stroke="#FF3D7F" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-link" viewBox="0 0 48 48"><path d="M21 27a7 7 0 0 0 10 0l7-7a7 7 0 0 0-10-10l-2 2" fill="none" stroke="url(#gIcon)" stroke-width="4" stroke-linecap="round"/><path d="M27 21a7 7 0 0 0-10 0l-7 7a7 7 0 0 0 10 10l2-2" fill="none" stroke="#7FB2FF" stroke-width="4" stroke-linecap="round"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 48 48"><rect x="18" y="6" width="12" height="22" rx="6" fill="url(#gIcon)"/><path d="M12 22c0 7 5 12 12 12s12-5 12-12M24 34v8" fill="none" stroke="#C9B6FF" stroke-width="3.5" stroke-linecap="round"/></symbol>
+    <symbol id="i-lang" viewBox="0 0 48 48"><circle cx="24" cy="24" r="15" fill="none" stroke="#5EC8FF" stroke-width="3.5"/><path d="M9 24h30M24 9c-6 7-6 23 0 30M24 9c6 7 6 23 0 30" fill="none" stroke="#5EC8FF" stroke-width="3"/></symbol>
+    <symbol id="i-quality" viewBox="0 0 48 48"><path d="M24 6l4.5 11.5L40 22l-11.5 4.5L24 38l-4.5-11.5L8 22l11.5-4.5z" fill="url(#gIcon)"/><circle cx="38" cy="38" r="3" fill="#FFD27A"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 48 48"><circle cx="24" cy="24" r="15" fill="none" stroke="#FFB648" stroke-width="3.5"/><path d="M24 15v10l7 4" fill="none" stroke="#FFB648" stroke-width="3.5" stroke-linecap="round"/></symbol>
+    <symbol id="i-formats" viewBox="0 0 48 48"><rect x="10" y="7" width="22" height="28" rx="4" fill="#B48CFF"/><rect x="17" y="13" width="22" height="28" rx="4" fill="#fff"/><path d="M22 21h12M22 26h12M22 31h8" stroke="#7B3CFF" stroke-width="2.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-offline" viewBox="0 0 48 48"><path d="M14 33a9 9 0 0 1 1-18 12 12 0 0 1 22 3 8 8 0 0 1-1 15z" fill="#4DD9A6"/><path d="M24 19v11m-5-4 5 5 5-5" fill="none" stroke="#0F3D33" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 48 48"><path d="M7 15a4 4 0 0 1 4-4h9l4 4h13a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4H11a4 4 0 0 1-4-4z" fill="currentColor"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 48 48"><path d="M14 35a9 9 0 0 1 1-18 12 12 0 0 1 22 3 8 8 0 0 1-1 15z" fill="none" stroke="#7FB2FF" stroke-width="3.5"/><path d="M20 27l4-4 4 4M24 23v9" fill="none" stroke="#7FB2FF" stroke-width="3" stroke-linecap="round"/></symbol>
+    <symbol id="i-help" viewBox="0 0 48 48"><circle cx="24" cy="24" r="16" fill="none" stroke="#FF7FB1" stroke-width="3.5"/><path d="M19 19a5 5 0 1 1 7 5c-2 1-2 2-2 4" fill="none" stroke="#FF7FB1" stroke-width="3.5" stroke-linecap="round"/><circle cx="24" cy="33" r="2.2" fill="#FF7FB1"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.5 7.5 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.6 7.6 0 0 0 1.7-1l2.4 1 2-3.4zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path fill="currentColor" d="M3 11.2 12 4l9 7.2V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.6" fill="currentColor"/><circle cx="6" cy="12" r="2.6" fill="currentColor"/><circle cx="18" cy="19" r="2.6" fill="currentColor"/><path d="M8.3 10.8l7.4-4.3M8.3 13.2l7.4 4.3" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </svg>
+
+  <div class="app">
+    <!-- ============ HOME ============ -->
+    <section class="screen active" id="home">
+      <header class="topbar">
+        <div class="brand">
+          <img src="icon.svg" alt="" class="brand-icon">
+          <h1>Loadscribe</h1>
+        </div>
+        <span class="pill" id="enginePill" title="Motore">Offline</span>
+        <button class="icon-btn" data-open="settingsSheet" aria-label="Impostazioni"><svg><use href="#i-gear"/></svg></button>
+      </header>
+
+      <div class="hero-grid">
+        <button class="hero" id="pickFileBtn">
+          <span class="hero-glow"></span>
+          <svg class="hero-icon"><use href="#i-file"/></svg>
+          <span class="hero-title">Trascrivi file</span>
+          <span class="hero-sub">Audio o video · qualsiasi durata</span>
+        </button>
+        <button class="side-card" data-open="linkSheet">
+          <svg><use href="#i-link"/></svg><span>Da link</span>
+        </button>
+        <button class="side-card" data-open="recordSheet">
+          <svg><use href="#i-mic"/></svg><span>Registra voce</span>
+        </button>
+      </div>
+      <input type="file" id="fileInput" accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.opus,.flac,.aac,.mp4,.mov,.webm,.mkv,.3gp" multiple hidden>
+
+      <h2 class="section">TRASCRIZIONE</h2>
+      <div class="tiles">
+        <button class="tile" data-open="langSheet"><span class="tile-icon"><svg><use href="#i-lang"/></svg></span><span class="tile-label">Lingua</span><span class="tile-value" id="langValue">Italiano</span></button>
+        <button class="tile" data-open="qualitySheet"><span class="tile-icon"><svg><use href="#i-quality"/></svg></span><span class="tile-label">Qualità</span><span class="tile-value" id="qualityValue">Automatica</span></button>
+        <button class="tile" id="tsToggle"><span class="tile-icon"><svg><use href="#i-clock"/></svg></span><span class="tile-label">Minutaggi</span><span class="tile-value" id="tsValue">No</span></button>
+        <button class="tile" data-open="formatsSheet"><span class="tile-icon"><svg><use href="#i-formats"/></svg></span><span class="tile-label">Formati</span><span class="tile-value" id="formatsValue">TXT·Word·PDF</span></button>
+      </div>
+
+      <h2 class="section">STRUMENTI</h2>
+      <div class="tiles">
+        <button class="tile" id="preloadBtn"><span class="tile-icon"><svg><use href="#i-offline"/></svg></span><span class="tile-label">Prepara offline</span><span class="tile-value" id="offlineValue">Da fare</span></button>
+        <button class="tile" data-nav="archive"><span class="tile-icon archive-icon"><svg><use href="#i-archive"/></svg></span><span class="tile-label">Archivio</span><span class="tile-value" id="archiveCount">0</span></button>
+        <button class="tile" id="onlineBtn"><span class="tile-icon"><svg><use href="#i-cloud"/></svg></span><span class="tile-label">Versione online</span><span class="tile-value">YouTube, Drive</span></button>
+        <button class="tile" data-open="helpSheet"><span class="tile-icon"><svg><use href="#i-help"/></svg></span><span class="tile-label">Guida</span><span class="tile-value">Come funziona</span></button>
+      </div>
+
+      <div class="recent" id="recentWrap" hidden>
+        <h2 class="section">RECENTI</h2>
+        <div id="recentList" class="list"></div>
+      </div>
+    </section>
+
+    <!-- ============ ELABORAZIONE ============ -->
+    <section class="screen" id="processing">
+      <header class="topbar plain"><h1 class="screen-title">Trascrizione in corso</h1></header>
+      <div class="proc-card">
+        <div class="ring" id="ring" style="--p:0">
+          <div class="ring-inner"><span id="ringPct">0%</span><small id="ringEta">—</small></div>
+        </div>
+        <h3 id="procTitle" class="proc-title">—</h3>
+        <p id="procStage" class="proc-stage">Preparazione…</p>
+        <p id="procDetail" class="proc-detail"></p>
+        <div class="live" id="liveText" aria-live="polite"></div>
+        <p class="hint">Tieni lo schermo acceso e l'app aperta finché non finisce.</p>
+        <button class="btn ghost" id="cancelBtn">Annulla</button>
+      </div>
+    </section>
+
+    <!-- ============ RISULTATO ============ -->
+    <section class="screen" id="result">
+      <header class="topbar plain">
+        <button class="icon-btn" data-nav="home" aria-label="Indietro"><svg><use href="#i-back"/></svg></button>
+        <h1 class="screen-title" id="resTitle">Risultato</h1>
+      </header>
+      <div class="res-meta" id="resMeta"></div>
+      <div class="res-actions">
+        <button class="chip-btn" id="copyBtn"><svg><use href="#i-copy"/></svg>Copia</button>
+        <button class="chip-btn" id="shareBtn"><svg><use href="#i-share"/></svg>Condividi</button>
+        <button class="chip-btn accent" id="zipBtn"><svg><use href="#i-download"/></svg>Scarica tutto</button>
+      </div>
+      <div class="formats-row" id="formatButtons"></div>
+      <article class="transcript" id="resText"></article>
+    </section>
+
+    <!-- ============ ARCHIVIO ============ -->
+    <section class="screen" id="archive">
+      <header class="topbar plain"><h1 class="screen-title">Archivio</h1></header>
+      <div id="archiveList" class="list"></div>
+      <p class="empty" id="archiveEmpty">Nessuna trascrizione ancora. Le trovi qui, salvate nel dispositivo.</p>
+    </section>
+
+    <nav class="bottom-nav">
+      <button class="nav-item active" data-nav="home"><svg><use href="#i-home"/></svg><span>Home</span></button>
+      <button class="nav-item" data-nav="archive"><svg><use href="#i-archive"/></svg><span>Archivio</span></button>
+    </nav>
+  </div>
+
+  <!-- ============ FOGLI (pannelli dal basso) ============ -->
+  <div class="scrim" id="scrim"></div>
+
+  <div class="sheet" id="linkSheet" role="dialog" aria-label="Trascrivi da link">
+    <div class="grab"></div>
+    <h3>Trascrivi da link</h3>
+    <input type="url" id="linkInput" placeholder="https://…/registrazione.mp3" autocomplete="off">
+    <p class="note">Funziona con i link diretti a un file audio o video. Per <b>YouTube</b> e <b>Google Drive</b> usa la versione online: questi siti non permettono il download dall'app.</p>
+    <div class="sheet-actions">
+      <button class="btn ghost" id="linkOnlineBtn">Versione online</button>
+      <button class="btn primary" id="linkGoBtn">Trascrivi</button>
+    </div>
+  </div>
+
+  <div class="sheet" id="recordSheet" role="dialog" aria-label="Registra">
+    <div class="grab"></div>
+    <h3>Registra voce</h3>
+    <div class="rec-visual"><span class="rec-dot" id="recDot"></span><span id="recTime">00:00</span></div>
+    <p class="note">La registrazione resta nel dispositivo e viene trascritta subito dopo.</p>
+    <div class="sheet-actions">
+      <button class="btn ghost" data-close>Chiudi</button>
+      <button class="btn primary" id="recBtn">Avvia</button>
+    </div>
+  </div>
+
+  <div class="sheet" id="langSheet" role="dialog" aria-label="Lingua">
+    <div class="grab"></div>
+    <h3>Lingua dell'audio</h3>
+    <p class="note">Indicare la lingua giusta rende la trascrizione più precisa.</p>
+    <div class="options" id="langOptions"></div>
+  </div>
+
+  <div class="sheet" id="qualitySheet" role="dialog" aria-label="Qualità">
+    <div class="grab"></div>
+    <h3>Qualità</h3>
+    <div class="options" id="qualityOptions"></div>
+    <p class="note" id="deviceNote"></p>
+  </div>
+
+  <div class="sheet" id="formatsSheet" role="dialog" aria-label="Formati">
+    <div class="grab"></div>
+    <h3>Formati da preparare</h3>
+    <div class="options multi" id="formatOptions"></div>
+    <div class="sheet-actions"><button class="btn primary" data-close>Fatto</button></div>
+  </div>
+
+  <div class="sheet" id="settingsSheet" role="dialog" aria-label="Impostazioni">
+    <div class="grab"></div>
+    <h3>Impostazioni</h3>
+    <label class="field">Indirizzo della versione online
+      <input type="url" id="onlineUrlInput">
+    </label>
+    <div class="info-box" id="storageInfo">Spazio usato: calcolo…</div>
+    <div class="sheet-actions">
+      <button class="btn ghost" data-open="logSheet">Registro errori</button>
+      <button class="btn ghost danger" id="clearModelsBtn">Elimina modelli scaricati</button>
+      <button class="btn primary" data-close>Chiudi</button>
+    </div>
+  </div>
+
+  <div class="sheet tall" id="helpSheet" role="dialog" aria-label="Guida">
+    <div class="grab"></div>
+    <h3>Come funziona</h3>
+    <ol class="help">
+      <li><b>Prima volta:</b> tocca <i>Prepara offline</i> con il Wi-Fi. L'app scarica il motore di trascrizione e lo salva nel dispositivo.</li>
+      <li><b>Poi</b> funziona anche senza internet: scegli un file, registra o incolla un link diretto.</li>
+      <li><b>File lunghi:</b> l'app li divide da sola nei punti di silenzio e li trascrive parte per parte. Tieni lo schermo acceso.</li>
+      <li><b>Qualità:</b> <i>Massima</i> usa Whisper Large v3 Turbo, il più preciso. Funziona al meglio su PC con Chrome o Edge e su telefoni recenti.</li>
+      <li><b>Video molto pesanti sul telefono:</b> se l'app non riesce a leggerli, convertili prima in MP3 (il formato più leggero da gestire).</li>
+      <li><b>Se qualcosa va storto:</b> Impostazioni → <i>Registro errori</i> → <i>Copia</i>, e incolla il testo a chi ti aiuta.</li>
+      <li><b>Installa l'app:</b> menu ⋮ di Chrome → <i>Installa app</i> o <i>Aggiungi a schermata Home</i>.</li>
+    </ol>
+  </div>
+
+  <div class="sheet" id="errorSheet" role="alertdialog" aria-label="Errore">
+    <div class="grab"></div>
+    <h3>Qualcosa non è andato</h3>
+    <div class="err-msg" id="errorText"></div>
+    <p class="note">Il registro contiene i dettagli tecnici: copialo e incollalo a chi ti aiuta.</p>
+    <div class="sheet-actions">
+      <button class="btn ghost" data-open="logSheet">Vedi registro</button>
+      <button class="btn primary" id="errCopyBtn">Copia registro</button>
+    </div>
+  </div>
+
+  <div class="sheet tall" id="logSheet" role="dialog" aria-label="Registro errori">
+    <div class="grab"></div>
+    <h3>Registro</h3>
+    <pre class="log-box" id="logBox"></pre>
+    <div class="sheet-actions">
+      <button class="btn ghost small" id="logClearBtn">Svuota</button>
+      <button class="btn ghost small" id="logSaveBtn">Salva come file</button>
+      <button class="btn primary small" id="logCopyBtn">Copia</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
