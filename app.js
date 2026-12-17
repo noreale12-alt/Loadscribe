@@ -68,7 +68,7 @@ const DEFAULTS = {
   lang: 'it', quality: 'auto', timestamps: false, formats: ['txt', 'docx', 'pdf'],
   onlineUrl: 'https://trascrivitutto.streamlit.app', offlineReady: null,
   engine: 'device', cloudUrl: '', cloudKey: '',
-  studiaUrl: '', studiaPass: '',
+  hermUrl: new URL('../hermnotes/', location.href).href,
 };
 let settings = { ...DEFAULTS };
 try { settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('loadscribe') || '{}') }; } catch (_) {}
@@ -147,8 +147,7 @@ function renderSettings() {
   $('#cloudFields').hidden = !cloud;
   $('#cloudUrlInput').value = settings.cloudUrl;
   $('#cloudKeyInput').value = settings.cloudKey;
-  $('#studiaUrlInput').value = settings.studiaUrl;
-  $('#studiaPassInput').value = settings.studiaPass;
+  $('#hermUrlInput').value = settings.hermUrl;
   $('#onlineUrlInput').value = settings.onlineUrl;
 
   $('#langOptions').innerHTML = LANGS.map(([c, n]) =>
@@ -782,8 +781,6 @@ function esc(t) { return t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;'
 
 function openResult(rec) {
   current = rec;
-  studiaOpenUrl = null;
-  $('#studiaBtn').lastChild.textContent = 'Studia';
   $('#resTitle').textContent = rec.title;
   $('#resMeta').textContent = `${ts(rec.duration, ',', false)} · ${rec.language} · qualità ${String(rec.model).toLowerCase()} · ${new Date(rec.createdAt).toLocaleString('it-IT')}`;
   $('#resText').innerHTML = paragraphs(rec.segments).map((p) =>
@@ -829,71 +826,48 @@ $('#shareBtn').addEventListener('click', async () => {
   } catch (_) { /* annullata dall'utente */ }
 });
 
-/* ------------------------------------------------------------------ StudiaAI */
-// Invia la trascrizione a StudiaAI (riassunti, schemi, quiz, evidenziatore) e la apre là.
-const studiaBase = () => (settings.studiaUrl || '').replace(/\/+$/, '');
-function studiaHeaders() {
-  const h = { 'Content-Type': 'application/json' };
-  if (settings.studiaPass) {
-    const bytes = new TextEncoder().encode('loadscribe:' + settings.studiaPass);
-    h.Authorization = 'Basic ' + btoa(String.fromCharCode(...bytes));
+/* ------------------------------------------------------------------ Herm Notes */
+// «Studia»: apre Herm Notes con la trascrizione nell'indirizzo, dopo il # (compressa).
+// La parte dopo # non viene mai inviata a nessun server: passa da un'app all'altra nel dispositivo.
+async function hermLink(rec) {
+  const json = JSON.stringify({
+    title: rec.title, source: rec.source, duration: rec.duration, language: rec.language, model: rec.model,
+    createdAt: rec.createdAt, segments: rec.segments.map((x) => ({ start: x.start, end: x.end, text: x.text })),
+  });
+  let bytes = new TextEncoder().encode(json), tag = 'ls0.';
+  if ('CompressionStream' in window) {
+    const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+    bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    tag = 'ls1.';
   }
-  return h;
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const b64 = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return settings.hermUrl.replace(/#.*$/, '') + '#' + tag + b64;
 }
-function studiaError(e, status) {
-  if (status === 401) return 'Password di StudiaAI errata: controllala in Impostazioni.';
-  if (!navigator.onLine) return 'Serve internet per inviare la trascrizione a StudiaAI.';
-  if (e instanceof TypeError) return 'StudiaAI non risponde. Controlla l\'indirizzo (deve iniziare con https://) e che nel .env di StudiaAI ci sia CORS_ORIGINS con l\'indirizzo di Loadscribe.';
-  return e.message;
-}
-$('#studiaUrlInput').addEventListener('change', (e) => {
-  let v = e.target.value.trim().replace(/\/+$/, '').replace(/\/#.*$/, '');
+$('#hermUrlInput').addEventListener('change', (e) => {
+  let v = e.target.value.trim();
   if (v && !/^https?:\/\//i.test(v)) v = 'https://' + v;
-  settings.studiaUrl = v; saveSettings(); renderSettings();
+  if (v && !v.endsWith('/') && !/\.html?$/.test(v)) v += '/';
+  settings.hermUrl = v || DEFAULTS.hermUrl; saveSettings(); renderSettings();
 });
-$('#studiaPassInput').addEventListener('change', (e) => { settings.studiaPass = e.target.value; saveSettings(); });
-$('#testStudiaBtn').addEventListener('click', async () => {
-  settings.studiaUrl = $('#studiaUrlInput').value.trim().replace(/\/+$/, '');
-  settings.studiaPass = $('#studiaPassInput').value; saveSettings();
-  if (!studiaBase()) return toast('Inserisci l\'indirizzo di StudiaAI');
-  let status = 0;
-  try {
-    const r = await fetch(studiaBase() + '/api/config', { headers: studiaHeaders() });
-    status = r.status;
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const c = await r.json();
-    logInfo('StudiaAI collegato:', c.provider, c.model);
-    toast(`Collegato ✓ StudiaAI risponde (${c.provider})`);
-  } catch (e) { showError(studiaError(e, status), e); }
-});
-let studiaOpenUrl = null;
 $('#studiaBtn').addEventListener('click', async () => {
   if (!current) return;
-  if (studiaOpenUrl) { window.open(studiaOpenUrl, '_blank'); return; }
-  if (!studiaBase()) { toast('Prima inserisci l\'indirizzo di StudiaAI'); openSheet('settingsSheet'); return; }
-  const btn = $('#studiaBtn');
-  btn.disabled = true;
-  let status = 0;
+  const win = window.open('about:blank', '_blank'); // aperta subito, così il browser non la blocca
   try {
-    const record = {
-      title: current.title, source: current.source, duration: current.duration, language: current.language,
-      model: current.model, createdAt: current.createdAt,
-      segments: current.segments.map((x) => ({ start: x.start, end: x.end, text: x.text })),
-    };
-    const r = await fetch(studiaBase() + '/api/import/loadscribe', {
-      method: 'POST', headers: studiaHeaders(), body: JSON.stringify({ record }),
-    });
-    status = r.status;
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.detail || 'HTTP ' + r.status);
-    studiaOpenUrl = studiaBase() + data.url;
-    logInfo('Inviato a StudiaAI: documento', data.document_id, data.duplicate ? '(già presente)' : '');
-    btn.lastChild.textContent = 'Apri in StudiaAI';
-    const w = window.open(studiaOpenUrl, '_blank');
-    toast(data.duplicate ? 'Era già in StudiaAI: lo apro' : 'Inviata a StudiaAI ✓' + (w ? '' : ' Tocca «Apri in StudiaAI»'));
+    const url = await hermLink(current);
+    if (url.length > 1900000) { // trascrizione lunghissima: si passa dal file
+      win?.close();
+      downloadBlob(await exportFile(current, 'json', false));
+      toast('Trascrizione molto lunga: ho scaricato il file JSON. Caricalo in Herm Notes con «Aggiungi → File».', 7000);
+      return;
+    }
+    if (win) win.location.href = url; else location.href = url;
+    logInfo('Inviata a Herm Notes', `${Math.round(url.length / 1024)} KB`);
   } catch (e) {
-    showError(studiaError(e, status), e);
-  } finally { btn.disabled = false; }
+    win?.close();
+    showError('Non sono riuscita ad aprire Herm Notes: ' + e.message, e);
+  }
 });
 
 /* ------------------------------------------------------------------ Archivio */

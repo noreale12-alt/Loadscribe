@@ -46,6 +46,12 @@ Da quel momento trascrive **senza internet**. Internet serve solo per scaricare 
 - Tieni lo schermo acceso e l'app aperta durante le trascrizioni lunghe. L'app chiede al telefono di non spegnere lo schermo.
 - **Errori:** Impostazioni → **Registro errori** → **Copia**.
 
+## Studiare le trascrizioni con Herm Notes
+Loadscribe lavora insieme a **Herm Notes** (riassunti, schemi, mappe, quiz, evidenziatore).
+- Dopo una trascrizione tocca **Studia**: si apre Herm Notes con la trascrizione già pronta, con minutaggi e segni [?]. Il testo passa da un'app all'altra nel dispositivo, senza server.
+- Se pubblichi le due app nello stesso account GitHub (`TUONOME.github.io/loadscribe/` e `TUONOME.github.io/hermnotes/`) non devi configurare niente. Altrimenti scrivi l'indirizzo di Herm Notes in **Impostazioni**.
+- Herm Notes usa un **suo** ponte Cloudflare: i minuti gratuiti di trascrizione di Loadscribe non vengono toccati.
+
 ## File
 | File | A cosa serve |
 |---|---|

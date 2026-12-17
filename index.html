@@ -119,7 +119,7 @@
         <button class="chip-btn" id="copyBtn"><svg><use href="#i-copy"/></svg>Copia</button>
         <button class="chip-btn" id="shareBtn"><svg><use href="#i-share"/></svg>Condividi</button>
         <button class="chip-btn accent" id="zipBtn"><svg><use href="#i-download"/></svg>Scarica tutto</button>
-        <button class="chip-btn" id="studiaBtn" title="Riassunti, schemi, quiz ed evidenziatore con StudiaAI"><svg><use href="#i-book"/></svg>Studia</button>
+        <button class="chip-btn" id="studiaBtn" title="Riassunti, schemi, mappe, quiz ed evidenziatore con Herm Notes"><svg><use href="#i-book"/></svg>Studia</button>
       </div>
       <div class="formats-row" id="formatButtons"></div>
       <article class="transcript" id="resText"></article>
@@ -213,15 +213,9 @@
     <label class="field">Indirizzo della versione online
       <input type="url" id="onlineUrlInput">
     </label>
-    <label class="field">Indirizzo di StudiaAI (per il pulsante «Studia»)
-      <input type="url" id="studiaUrlInput" placeholder="https://studia.tuodominio.it" autocomplete="off">
+    <label class="field">Indirizzo di Herm Notes (pulsante «Studia»)
+      <input type="url" id="hermUrlInput" placeholder="https://tuonome.github.io/hermnotes/" autocomplete="off">
     </label>
-    <label class="field">Password di StudiaAI (se impostata)
-      <input type="password" id="studiaPassInput" placeholder="lascia vuoto se non c'è" autocomplete="off">
-    </label>
-    <div class="sheet-actions left">
-      <button class="btn ghost small" id="testStudiaBtn">Prova StudiaAI</button>
-    </div>
     <div class="info-box" id="storageInfo">Spazio usato: calcolo…</div>
     <div class="sheet-actions">
       <button class="btn ghost" data-open="logSheet">Registro errori</button>
