@@ -105,6 +105,47 @@ export function trimOverlap(prev, cur) {
   return cur;
 }
 
+// Parole comuni che, a metà frase, vanno sempre in minuscolo (mai nomi propri).
+const COMMON = new Set(('che se e ed o oppure ma però perché poiché quindi poi allora anche ancora magari giusto ' +
+  'sicuramente molto non il lo la i gli le un uno una dei delle degli del della dello di da in con su per tra fra ' +
+  'dove come quando mentre questo questa questi queste quello quella quelli quelle cosa così ci ne si noi voi loro ' +
+  'io tu lui lei è sono ha hanno abbiamo dobbiamo possiamo bisogna deve devono può importa infatti appunto diciamo ' +
+  'cioè ovvero ok allo alla al ai agli nel nella nei negli sul sulla sui dal dalla dai già sempre solo solamente ' +
+  'effettivamente praticamente veramente invece inoltre comunque tutto tutti tutte ogni altro altri altra').split(' '));
+const isAcronym = (w) => /\d/.test(w) || (w.length > 1 && w === w.toUpperCase());
+const lowerFirst = (t) => t.replace(/^(\s*)(\p{Lu})/u, (m, sp, c) => sp + c.toLowerCase());
+
+/**
+ * Ricuce i pezzi: dove un pezzo finisce senza punteggiatura, mette il punto se c'è una pausa,
+ * altrimenti continua la frase con la minuscola. Dentro il testo corregge le maiuscole
+ * sbagliate a metà frase sulle parole comuni.
+ */
+export function fixJoins(segs, pause = 0.8) {
+  const out = segs.map((s) => ({ ...s }));
+  for (let i = 0; i < out.length; i++) {
+    // maiuscole a metà frase dentro lo stesso pezzo: "innesco Che formano"
+    out[i].text = out[i].text.replace(/([\p{Ll}\d,])(\s+)(\p{Lu}[\p{Ll}'’]*)/gu, (m, before, sp, word) => {
+      const bare = word.replace(/['’].*$/, '').toLowerCase();
+      return COMMON.has(bare) ? before + sp + word.toLowerCase() : m;
+    });
+    if (i === 0) continue;
+    const prev = out[i - 1], cur = out[i];
+    const prevText = prev.text.replace(/\s*\[\?\]\s*$/, '');
+    if (/[.!?…:;,]["»”]?$/.test(prevText.trim()) || /\.\.\.$/.test(prevText.trim())) continue;
+    const gap = (cur.start ?? 0) - (prev.end ?? cur.start ?? 0);
+    const first = (cur.text.trim().match(/^[\p{L}\p{N}]+/u) || [''])[0];
+    if (gap >= pause) {
+      // pausa vera: chiudo la frase precedente
+      prev.text = prev.text.replace(/(\s*\[\?\])?\s*$/, (m, q) => '.' + (q || ''));
+      cur.text = cur.text.replace(/^(\s*)(\p{Ll})/u, (m, sp, c) => sp + c.toUpperCase());
+    } else if (first && !isAcronym(first) && COMMON.has(first.toLowerCase())) {
+      // nessuna pausa: la frase continua (solo parole comuni, mai nomi propri)
+      cur.text = lowerFirst(cur.text);
+    }
+  }
+  return out;
+}
+
 /** Pulisce i segmenti: loop, segmenti vuoti, segmenti identici e ripetizioni ai bordi. */
 export function cleanSegments(segs) {
   const out = [];
@@ -120,7 +161,7 @@ export function cleanSegments(segs) {
     if (!trimmed) { last.end = s.end ?? last.end; continue; }
     out.push({ start: s.start, end: s.end ?? s.start, text: trimmed });
   }
-  return removeHallucinations(out);
+  return fixJoins(removeHallucinations(out));
 }
 
 const SENTENCE_END = /[.?!…]["»”]?$/;
