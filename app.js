@@ -1,5 +1,5 @@
 // Loadscribe – interfaccia e flusso di lavoro.
-import { FORMATS, exportFile, exportZip, cleanSegments, paragraphs, fullText, ts } from './exporters.js';
+import { FORMATS, exportFile, exportZip, cleanSegments, paragraphs, fullText, ts, applyConfidence } from './exporters.js';
 import * as store from './store.js';
 import { attempts, requiredFiles, fileUrl, MODELS, CACHE_NAME } from './models.js';
 
@@ -212,7 +212,11 @@ $('#testCloudBtn').addEventListener('click', async () => {
   try {
     const r = await fetch(settings.cloudUrl, { headers: { 'X-Loadscribe-Key': settings.cloudKey } });
     const data = await r.json().catch(() => ({}));
-    if (r.ok && data.ok) { logInfo('Server Cloudflare collegato:', data.model); toast('Collegato ✓ Il server Cloudflare risponde'); }
+    if (r.ok && data.ok) {
+      logInfo('Server Cloudflare collegato:', data.model, 'versione ponte', data.version || 1);
+      if ((data.version || 1) < 2) toast('Collegato ✓ ma il ponte è vecchio: reincolla il nuovo cloudflare-worker.js per avere i segni [?]', 6500);
+      else toast('Collegato ✓ Il server Cloudflare risponde');
+    }
     else throw new Error(data.error || 'HTTP ' + r.status);
   } catch (e) {
     showError(`Il server non risponde correttamente: ${e.message}. Controlla indirizzo, chiave e i passaggi della guida CLOUDFLARE.md.`, e);
@@ -242,6 +246,7 @@ const blobToBase64 = (blob) => new Promise((resolve, reject) => {
 });
 
 class DailyLimitError extends Error {}
+let cloudBasicWarned = false;
 
 async function cloudTranscribe(samples, language) {
   const body = await blobToBase64(encodeWav(samples));
@@ -258,7 +263,11 @@ async function cloudTranscribe(samples, language) {
         const dur = samples.length / SR;
         const segs = (data.segments || []).map((x) => ({
           start: Math.min(x.start ?? 0, dur), end: Math.min(x.end ?? dur, dur), text: (x.text || '').trim(),
+          avg_logprob: x.avg_logprob ?? null, no_speech_prob: x.no_speech_prob ?? null,
+          compression_ratio: x.compression_ratio ?? null, temperature: x.temperature ?? null,
+          words: x.words || null,
         })).filter((x) => x.text);
+        if (data.mode === 'basic' && !cloudBasicWarned) { cloudBasicWarned = true; logInfo('Il server ha usato le impostazioni di base (quelle avanzate non sono accettate)'); }
         return segs.length ? segs : (data.text?.trim() ? [{ start: 0, end: dur, text: data.text.trim() }] : []);
       }
       const msg = data.error || 'HTTP ' + r.status;
@@ -534,7 +543,7 @@ async function transcribeOnline(file, title) {
     const n = ++blocks;
     if (n === 1 || n % 5 === 0) logInfo(`Invio il blocco ${n} (da ${ts(start, ',', false)})`);
     const segs = await cloudTranscribe(part, lang);
-    for (const x of segs) segments.push({ start: start + x.start, end: start + x.end, text: x.text });
+    for (const x of segs) segments.push({ ...x, start: start + x.start, end: start + x.end });
     done += part.length / SR;
     const elapsed = (performance.now() - t0) / 1000;
     const rate = done / Math.max(elapsed, 0.1);
@@ -564,9 +573,13 @@ async function transcribeOnline(file, title) {
   if (failure) throw failure;
 
   segments.sort((x, y) => x.start - y.start);
-  const clean = cleanSegments(segments);
+  const conf = applyConfidence(segments);
+  if (conf.scored) logInfo(`Sicurezza: ${conf.dropped} frasi di silenzio tolte, ${conf.marked} punti incerti segnati con [?]`);
+  else logInfo('Il server non ha restituito i valori di sicurezza: aggiorna il codice del ponte (versione 2) per avere i segni [?]');
+  const clean = cleanSegments(conf.segs);
   if (!clean.length) throw new Error('Non ho trovato parlato in questo file.');
   const rec = {
+    uncertain: clean.reduce((n, x) => n + (x.text.match(/\[\?\]/g) || []).length, 0),
     id: String(Date.now()), title, source: file.name,
     duration: total || clean[clean.length - 1].end,
     language: lang || 'automatica', model: 'Online veloce', createdAt: Date.now(), segments: clean,
@@ -769,7 +782,9 @@ function openResult(rec) {
   $('#resTitle').textContent = rec.title;
   $('#resMeta').textContent = `${ts(rec.duration, ',', false)} · ${rec.language} · qualità ${String(rec.model).toLowerCase()} · ${new Date(rec.createdAt).toLocaleString('it-IT')}`;
   $('#resText').innerHTML = paragraphs(rec.segments).map((p) =>
-    `<p>${settings.timestamps ? `<span class="t">${ts(p.start, ',', false)}</span>` : ''}${esc(p.text)}</p>`).join('');
+    `<p>${settings.timestamps ? `<span class="t">${ts(p.start, ',', false)}</span>` : ''}${esc(p.text).replace(/\[\?\]/g, '<mark class="unsure" title="Punto incerto: verifica ascoltando l\'audio">[?]</mark>')}</p>`).join('');
+  const nUnsure = (rec.segments || []).reduce((n, x) => n + (x.text.match(/\[\?\]/g) || []).length, 0);
+  if (nUnsure) $('#resMeta').textContent += ` · ${nUnsure} ${nUnsure === 1 ? 'punto incerto' : 'punti incerti'} [?]`;
   const keys = settings.formats.length ? settings.formats : Object.keys(FORMATS);
   $('#formatButtons').innerHTML = keys.map((k) =>
     `<button class="fmt-btn" data-fmt="${k}">⬇ ${FORMATS[k].label}<small>.${FORMATS[k].ext}</small></button>`).join('');

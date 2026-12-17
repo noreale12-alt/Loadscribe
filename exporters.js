@@ -40,11 +40,60 @@ export function removeHallucinations(segs) {
   return out;
 }
 
-const norm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
+// Soglie dei valori di sicurezza di Whisper (stesse convenzioni del modello originale).
+export const CONF = {
+  dropNoSpeech: 0.6,   // probabilità che lì non si parli…
+  dropLogprob: -0.8,   // …insieme a una sicurezza bassa → era silenzio: si toglie
+  markLogprob: -0.75,  // sicurezza media della frase sotto questa soglia → [?]
+  markNoSpeech: 0.45,  // possibile silenzio → [?]
+  markTemp: 0.4,       // il modello ha dovuto "ritentare" la frase → [?]
+  markWord: 0.35,      // parola singola poco sicura → [?] dopo la parola
+};
+
+/**
+ * Usa i valori di sicurezza restituiti dal server:
+ * toglie le frasi che erano quasi certamente silenzio e segna con [?] quelle incerte.
+ * Restituisce { segs, dropped, marked, scored } (scored = quante frasi avevano i valori).
+ */
+export function applyConfidence(segs) {
+  const out = [];
+  let dropped = 0, marked = 0, scored = 0;
+  for (const s of segs) {
+    const lp = s.avg_logprob, ns = s.no_speech_prob, cr = s.compression_ratio, tp = s.temperature;
+    const has = lp != null || ns != null;
+    if (has) scored++;
+    if ((ns != null && lp != null && ns >= CONF.dropNoSpeech && lp <= CONF.dropLogprob) ||
+        (cr != null && lp != null && cr > 2.6 && lp < -0.6)) {
+      dropped++;
+      continue;
+    }
+    let text = s.text.trim();
+    const words = Array.isArray(s.words) && s.words.some((w) => w.probability != null) ? s.words : null;
+    let flagged = false;
+    if (words) {
+      // segno solo le singole parole poco sicure
+      const parts = words.map((w) => {
+        const t = String(w.word ?? '');
+        if (w.probability != null && w.probability < CONF.markWord && /[\p{L}\p{N}]/u.test(t)) { flagged = true; return t.replace(/(\S+)\s*$/u, '$1 [?]'); }
+        return t;
+      });
+      const rebuilt = parts.join('').replace(/\s+/g, ' ').trim();
+      if (rebuilt) text = rebuilt;
+    }
+    const segUncertain = (lp != null && lp < CONF.markLogprob) || (ns != null && ns > CONF.markNoSpeech) ||
+      (tp != null && tp >= CONF.markTemp);
+    if (segUncertain && !flagged) { text = text.replace(/\s*$/, ' [?]'); flagged = true; }
+    if (flagged) marked++;
+    out.push({ start: s.start, end: s.end, text });
+  }
+  return { segs: out, dropped, marked, scored };
+}
+
+const norm = (w) => w.toLowerCase().replace(/\[\?\]/g, '').replace(/[^\p{L}\p{N}']/gu, '');
 
 /** Se il testo nuovo ricomincia ripetendo la fine del precedente (≥ 3 parole), toglie la ripetizione. */
 export function trimOverlap(prev, cur) {
-  const a = prev.split(/\s+/), b = cur.split(/\s+/);
+  const a = prev.split(/\s+/).filter((w) => w !== '[?]'), b = cur.split(/\s+/);
   const max = Math.min(15, a.length, b.length);
   for (let k = max; k >= 3; k--) {
     let same = true;

@@ -47,6 +47,10 @@ Fatto: da ora **Trascrivi file** usa il server. Senza internet, Loadscribe passa
 
 ---
 
+## Aggiornare il ponte
+Quando ricevi un nuovo `cloudflare-worker.js`, apri il Worker su Cloudflare, premi **Edit code**, sostituisci tutto il codice con quello nuovo e premi **Deploy**. Collegamento AI e chiave restano come sono.
+Per sapere quale versione hai, in Loadscribe premi **Prova collegamento**: se il ponte è vecchio, te lo segnala.
+
 ## Se qualcosa non va
 | Messaggio | Cosa fare |
 |---|---|
@@ -54,6 +58,7 @@ Fatto: da ora **Trascrivi file** usa il server. Senza internet, Loadscribe passa
 | "Manca il collegamento Workers AI con nome AI" | Ripeti il punto 4: il nome deve essere `AI`, in maiuscolo. |
 | "Manca il segreto LOADSCRIBE_KEY" | Ripeti il punto 5. |
 | "Hai finito i minuti gratuiti di oggi" | Hai superato le circa 3 ore e mezza giornaliere. Usa il motore **Dispositivo** o aspetta il giorno dopo. |
+| Niente segni [?] nel testo | Il ponte è la versione vecchia: vedi "Aggiornare il ponte". |
 | Altri errori | Impostazioni → **Registro errori** → **Copia**, e manda il testo a chi ti aiuta. |
 
 Le voci del pannello di Cloudflare possono cambiare leggermente nome nel tempo; i passaggi restano gli stessi.

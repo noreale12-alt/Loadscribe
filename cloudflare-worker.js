@@ -6,9 +6,22 @@
 //   • un segreto con nome  LOADSCRIBE_KEY  (la stessa chiave che metti in Loadscribe)
 //
 // Riceve da Loadscribe un pezzo di audio (codificato in base64, come testo semplice)
-// e restituisce il testo con i minutaggi. Non salva nulla.
+// e restituisce il testo con i minutaggi e i valori di sicurezza di ogni frase.
+// Non salva nulla.
 
+const VERSION = 2;
 const MODEL = '@cf/openai/whisper-large-v3-turbo';
+
+// Impostazioni contro le parole inventate nei silenzi:
+const STRICT = {
+  vad_filter: true,                    // salta le parti senza voce
+  beam_size: 5,                        // massima precisione
+  condition_on_previous_text: false,   // non "continua" il testo precedente nei silenzi
+  no_speech_threshold: 0.5,            // più severo nel riconoscere il silenzio (normale 0.6)
+  compression_ratio_threshold: 2.2,    // scarta le ripetizioni (normale 2.4)
+  hallucination_silence_threshold: 2,  // salta i silenzi > 2 s quando sembrano generare testo
+};
+const BASIC = { vad_filter: true, beam_size: 5, condition_on_previous_text: false };
 
 export default {
   async fetch(request, env) {
@@ -31,23 +44,43 @@ export default {
     if (!env.AI) return reply({ error: 'Manca il collegamento Workers AI con nome AI.' }, 500);
 
     // Prova di collegamento dall'app
-    if (request.method === 'GET') return reply({ ok: true, model: MODEL });
+    if (request.method === 'GET') return reply({ ok: true, model: MODEL, version: VERSION });
     if (request.method !== 'POST') return reply({ error: 'Metodo non supportato.' }, 405);
 
     const audio = await request.text(); // base64 inviato dall'app
     if (!audio) return reply({ error: 'Audio mancante.' }, 400);
+    const language = request.headers.get('X-Language') || undefined;
 
-    // vad_filter: salta i silenzi (meno frasi inventate). beam_size 5 = massima precisione.
-    const input = { audio, task: 'transcribe', vad_filter: true, beam_size: 5 };
-    const language = request.headers.get('X-Language');
-    if (language) input.language = language;
+    const run = (opts) => env.AI.run(MODEL, { audio, task: 'transcribe', ...(language ? { language } : {}), ...opts });
 
     try {
-      const r = await env.AI.run(MODEL, input);
+      let r, mode = 'strict';
+      try {
+        r = await run(STRICT);
+      } catch (e) {
+        // Se il servizio non accetta qualche impostazione avanzata, riprova con quelle di base.
+        if (/neuron|daily|limit|rate|4006|3036|capacity/i.test(String(e?.message || e))) throw e;
+        r = await run(BASIC);
+        mode = 'basic';
+      }
+      const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null);
       return reply({
+        version: VERSION,
+        mode,
         text: r.text || '',
-        segments: (r.segments || []).map((s) => ({ start: s.start, end: s.end, text: s.text })),
         duration: r.transcription_info?.duration ?? null,
+        segments: (r.segments || []).map((s) => ({
+          start: s.start,
+          end: s.end,
+          text: s.text,
+          avg_logprob: num(s.avg_logprob),
+          no_speech_prob: num(s.no_speech_prob),
+          compression_ratio: num(s.compression_ratio),
+          temperature: num(s.temperature),
+          words: Array.isArray(s.words)
+            ? s.words.map((w) => ({ word: w.word, start: w.start, end: w.end, probability: num(w.probability) }))
+            : null,
+        })),
       });
     } catch (e) {
       const msg = String(e?.message || e);
