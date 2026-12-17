@@ -1,6 +1,7 @@
 // Loadscribe – motore di trascrizione (Whisper) che gira nel dispositivo.
 // Usa la scheda video (WebGPU) quando c'è, altrimenti il processore (WASM multi-thread).
 import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3';
+import { MODELS, attempts } from './models.js';
 
 env.allowLocalModels = false;
 env.useBrowserCache = true; // i modelli restano salvati: dopo il primo download funziona offline
@@ -9,26 +10,6 @@ try {
     ? Math.min(8, Math.max(2, (navigator.hardwareConcurrency || 4) - 1))
     : 1;
 } catch (_) { /* versione senza questa opzione */ }
-
-// Modelli dal più preciso al più leggero.
-export const MODELS = {
-  turbo: {
-    id: 'onnx-community/whisper-large-v3-turbo',
-    webgpu: (f16) => (f16 ? { encoder_model: 'fp16', decoder_model_merged: 'q4' } : null),
-    wasm: { encoder_model: 'q8', decoder_model_merged: 'q8' },
-  },
-  small: {
-    id: 'onnx-community/whisper-small',
-    webgpu: (f16) => ({ encoder_model: f16 ? 'fp16' : 'fp32', decoder_model_merged: 'q4' }),
-    wasm: { encoder_model: 'q8', decoder_model_merged: 'q8' },
-  },
-  base: {
-    id: 'onnx-community/whisper-base',
-    webgpu: () => ({ encoder_model: 'fp32', decoder_model_merged: 'q4' }),
-    wasm: { encoder_model: 'q8', decoder_model_merged: 'q8' },
-  },
-};
-const ORDER = ['turbo', 'small', 'base'];
 
 let asr = null;
 let loaded = null; // { key, device }
@@ -44,28 +25,14 @@ async function gpuInfo() {
   }
 }
 
-function attempts(key, gpu, allowWasmTurbo) {
-  // Combinazioni da provare in ordine: prima il modello chiesto sulla GPU, poi sul processore,
-  // poi i modelli più leggeri.
-  const list = [];
-  for (const k of ORDER.slice(ORDER.indexOf(key))) {
-    const m = MODELS[k];
-    if (gpu.webgpu) {
-      const dtype = m.webgpu(gpu.f16);
-      if (dtype) list.push({ key: k, device: 'webgpu', dtype });
-    }
-    if (k !== 'turbo' || allowWasmTurbo) list.push({ key: k, device: 'wasm', dtype: m.wasm });
-  }
-  return list;
-}
-
-async function load({ key, allowWasmTurbo }) {
+async function load({ key, allowWasmTurbo, mobile }) {
   if (asr && loaded?.key === key) return loaded;
   const gpu = await gpuInfo();
   let lastErr = null;
-  for (const a of attempts(key, gpu, allowWasmTurbo)) {
+  for (const a of attempts(key, gpu, allowWasmTurbo, mobile)) {
     try {
-      postMessage({ type: 'status', text: `Carico il modello ${a.key} (${a.device === 'webgpu' ? 'scheda video' : 'processore'})…` });
+      const variant = typeof a.dtype === 'string' ? a.dtype : `${a.dtype.encoder_model}/${a.dtype.decoder_model_merged}`;
+      postMessage({ type: 'status', text: `Carico il modello ${a.key} (${a.device === 'webgpu' ? 'scheda video' : 'processore'}, ${variant})…` });
       if (asr) { try { await asr.dispose(); } catch (_) {} asr = null; }
       asr = await pipeline('automatic-speech-recognition', MODELS[a.key].id, {
         device: a.device,
@@ -78,7 +45,7 @@ async function load({ key, allowWasmTurbo }) {
       });
       // Riscaldamento: compila i kernel della GPU subito, così la prima parte non è lenta.
       await asr(new Float32Array(16000), { language: 'it', task: 'transcribe' });
-      loaded = { key: a.key, device: a.device, requested: key, threads: env.backends?.onnx?.wasm?.numThreads ?? 1 };
+      loaded = { key: a.key, device: a.device, variant, requested: key, threads: env.backends?.onnx?.wasm?.numThreads ?? 1 };
       return loaded;
     } catch (e) {
       lastErr = e;

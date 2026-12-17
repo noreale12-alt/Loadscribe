@@ -1,6 +1,7 @@
 // Loadscribe – interfaccia e flusso di lavoro.
 import { FORMATS, exportFile, exportZip, cleanSegments, paragraphs, fullText, ts } from './exporters.js';
 import * as store from './store.js';
+import { attempts, requiredFiles, fileUrl, MODELS, CACHE_NAME } from './models.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -38,6 +39,12 @@ function deviceReport() {
   ].join('\n');
 }
 const fullLog = () => deviceReport() + '\n' + (logLines.join('\n') || '(vuoto)');
+
+// Segnalino delle operazioni pesanti: se Chrome chiude la pagina (memoria finita),
+// al riavvio lo troviamo ancora qui e possiamo spiegare cosa è successo.
+const CRASH_KEY = 'loadscribe-inprogress';
+const markBusy = (what) => { try { localStorage.setItem(CRASH_KEY, JSON.stringify({ what, quality: resolveQuality(), at: Date.now() })); } catch (_) {} };
+const clearBusy = () => { try { localStorage.removeItem(CRASH_KEY); } catch (_) {} };
 
 function showError(message, err) {
   logError(message, err || '');
@@ -217,14 +224,70 @@ async function ensureEngine(onEvent) {
     } else if (m.type === 'status') { logInfo('Motore:', m.text); onEvent?.({ kind: 'status', text: m.text }); }
   };
   logInfo(`Carico il motore: richiesto ${key}`);
-  const info = await call('load', { key, allowWasmTurbo: !IS_ANDROID });
-  logInfo(`Motore pronto: ${info.key} su ${info.device}, thread ${info.threads}`);
+  markBusy('caricamento del motore');
+  const info = await call('load', { key, allowWasmTurbo: !IS_ANDROID, mobile: IS_ANDROID });
+  logInfo(`Motore pronto: ${info.key} su ${info.device} (${info.variant}), thread ${info.threads}`);
+  clearBusy();
   loadedKey = key;
   engineInfo = info;
   settings.offlineReady = key; saveSettings();
   try { await navigator.storage?.persist?.(); } catch (_) {}
   if (info.key !== key) toast(`Uso il modello ${QUALITIES[info.key][0].toLowerCase()}: quello scelto non è supportato qui.`, 4500);
   return info;
+}
+
+/* ------------------------------------------------------------------ Download del modello (senza caricarlo) */
+/** Scarica i file del modello e li salva nel dispositivo, a flusso: non occupa memoria. */
+async function downloadModel(onProgress) {
+  const key = resolveQuality();
+  const first = attempts(key, gpu, !IS_ANDROID, IS_ANDROID)[0];
+  const variant = typeof first.dtype === 'string' ? first.dtype : `${first.dtype.encoder_model}/${first.dtype.decoder_model_merged}`;
+  logInfo(`Download del modello ${first.key} (${first.device}, ${variant})`);
+  const files = await requiredFiles(first);
+  const cache = await caches.open(CACHE_NAME);
+  const id = MODELS[first.key].id;
+
+  // dimensioni per la barra di avanzamento
+  const sizes = {};
+  await Promise.all(files.map(async (f) => {
+    if (await cache.match(fileUrl(id, f))) { sizes[f] = 0; return; }
+    try { const h = await fetch(fileUrl(id, f), { method: 'HEAD' }); sizes[f] = +h.headers.get('content-length') || 0; }
+    catch (_) { sizes[f] = 0; }
+  }));
+  const total = Object.values(sizes).reduce((a, b) => a + b, 0);
+  let done = 0;
+
+  for (const f of files) {
+    const url = fileUrl(id, f);
+    if (await cache.match(url)) { logInfo(`Già presente: ${f}`); continue; }
+    let lastErr;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status} per ${f}`);
+        let got = 0;
+        const counter = new TransformStream({
+          transform(chunk, ctrl) { got += chunk.length; onProgress?.(done + got, total, f); ctrl.enqueue(chunk); },
+        });
+        const headers = new Headers({ 'content-type': resp.headers.get('content-type') || 'application/octet-stream' });
+        const len = resp.headers.get('content-length');
+        if (len) headers.set('content-length', len);
+        await cache.put(url, new Response(resp.body.pipeThrough(counter), { headers }));
+        done += got;
+        logInfo(`Scaricato ${f} (${fmtMB(got)})`);
+        lastErr = null;
+        break;
+      } catch (e) {
+        lastErr = e;
+        logError(`Download di ${f} non riuscito (tentativo ${attempt}/3)`, e);
+        await new Promise((r) => setTimeout(r, 1500 * attempt));
+      }
+    }
+    if (lastErr) throw new Error(`Download interrotto (${f}). Controlla la connessione e riprova: i file già scaricati restano.`);
+  }
+  try { await navigator.storage?.persist?.(); } catch (_) {}
+  settings.offlineReady = key; saveSettings();
+  return { key: first.key, device: first.device, variant, total };
 }
 
 /* ------------------------------------------------------------------ Lettura audio */
@@ -254,21 +317,26 @@ function mediaDuration(file) {
   });
 }
 
-/** Legge il file a pezzi: gli MP3 grandi vengono divisi senza caricarli tutti in memoria. */
+/** Legge il file a pezzi: gli MP3 vengono divisi in pezzi piccoli (pochi minuti alla volta),
+ *  così la memoria non ha picchi anche sui telefoni. */
 async function* readAudio(file) {
   const isMp3 = /\.mp3$/i.test(file.name) || file.type === 'audio/mpeg';
-  const PIECE = 16 * 1024 * 1024;
-  if (isMp3 && file.size > PIECE * 1.5) {
-    let offset = 0;
+  const PIECE = 3 * 1024 * 1024; // ~3 MB di MP3 ≈ 3 minuti a 128 kbps
+  if (isMp3 && file.size > PIECE * 1.3) {
+    let offset = 0, n = 0;
+    const tot = Math.ceil(file.size / PIECE);
     for (let pos = 0; pos < file.size; pos += PIECE) {
+      n++;
+      logInfo(`Leggo il pezzo ${n} di ${tot}`);
       const buf = await file.slice(pos, Math.min(file.size, pos + PIECE)).arrayBuffer();
       let samples;
-      try { samples = await decodeToMono(buf); } catch (_) { continue; }
+      try { samples = await decodeToMono(buf); } catch (e) { logError(`Pezzo ${n} non leggibile, lo salto`, e); continue; }
       yield { samples, offset };
       offset += samples.length / SR;
     }
     return;
   }
+  logInfo('Leggo il file intero');
   let samples;
   try {
     samples = await decodeToMono(await file.arrayBuffer());
@@ -278,6 +346,7 @@ async function* readAudio(file) {
         ? 'Questo formato non è leggibile dal browser. Convertilo in MP3 e riprova.'
         : 'Memoria insufficiente per questo file. Convertilo in MP3 (più leggero) e riprova.');
   }
+  logInfo(`Audio letto: ${(samples.length / SR / 60).toFixed(1)} minuti`);
   yield { samples, offset: 0 };
 }
 
@@ -338,9 +407,10 @@ async function transcribeFile(file, title) {
     stage('Leggo l\'audio…');
     setProgress(0);
     const total = (await mediaDuration(file)) || 0;
+    markBusy(`trascrizione di "${file.name}"`);
     logInfo(`File: "${file.name}" · ${(file.size / 1048576).toFixed(1)} MB · tipo ${file.type || '?'} · durata ${total ? ts(total, ',', false) : 'sconosciuta'}`);
     const segments = [];
-    let done = 0;
+    let done = 0, blockNo = 0;
     const t0 = performance.now();
     const lang = settings.lang || null;
 
@@ -351,6 +421,8 @@ async function transcribeFile(file, title) {
         const part = samples.slice(cuts[i], cuts[i + 1]);
         const partStart = offset + cuts[i] / SR;
         const partLen = part.length / SR;
+        blockNo++;
+        if (blockNo === 1 || blockNo % 10 === 0) logInfo(`Trascrivo il blocco ${blockNo} (da ${ts(partStart, ',', false)})`);
         stage('Trascrivo…', total ? `${ts(partStart, ',', false)} di ${ts(total, ',', false)}` : `da ${ts(partStart, ',', false)}`);
         let chunks;
         try {
@@ -393,6 +465,7 @@ async function transcribeFile(file, title) {
     else { logInfo('Trascrizione annullata'); toast('Trascrizione annullata'); }
   } finally {
     busy = false;
+    clearBusy();
     try { await wakeLock?.release(); } catch (_) {}
     wakeLock = null;
   }
@@ -572,27 +645,29 @@ document.addEventListener('click', async (e) => {
 /* ------------------------------------------------------------------ Offline */
 $('#preloadBtn').addEventListener('click', async () => {
   if (busy) return;
+  if (!navigator.onLine) return toast('Serve internet (meglio il Wi-Fi) per scaricare il modello.');
   busy = true;
   show('processing');
   $('#procTitle').textContent = 'Preparazione per l\'uso offline';
   $('#liveText').textContent = '';
   setProgress(0);
+  markBusy('download del modello');
   try {
-    stage('Controllo il dispositivo…');
-    const info = await ensureEngine((ev) => {
-      if (ev.kind === 'download') {
-        setProgress((ev.loaded / ev.total) * 100, fmtMB(ev.total));
-        stage('Scarico il motore di trascrizione…', `${fmtMB(ev.loaded)} di ${fmtMB(ev.total)}`);
-      } else stage(ev.text);
+    stage('Controllo i file da scaricare…');
+    const info = await downloadModel((loaded, total, file) => {
+      setProgress(total ? (loaded / total) * 100 : 0, total ? fmtMB(total) : '');
+      stage('Scarico il modello di trascrizione…', `${fmtMB(loaded)}${total ? ' di ' + fmtMB(total) : ''} · ${file.split('/').pop()}`);
     });
     await fetch('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js', { mode: 'cors' }).catch(() => {});
     setProgress(100, 'pronto');
-    toast(`Pronto: Loadscribe ora funziona anche senza internet${info ? ` (${info.device === 'webgpu' ? 'scheda video' : 'processore'})` : ''}.`, 5000);
+    logInfo(`Modello pronto per l'uso offline: ${info.key} (${info.variant})`);
+    toast(`Pronto: modello «${QUALITIES[info.key][0]}» salvato nel dispositivo. Ora funziona anche senza internet.`, 5000);
   } catch (e) {
     show('home');
     showError(e.message, e);
   } finally {
     busy = false;
+    clearBusy();
     if ($('#processing').classList.contains('active')) show('home');
     renderSettings();
   }
@@ -652,12 +727,29 @@ async function registerSW() {
   } catch (e) { logError('Service worker non registrato:', e); }
 }
 
+function checkPreviousCrash() {
+  let prev = null;
+  try { prev = JSON.parse(localStorage.getItem(CRASH_KEY) || 'null'); } catch (_) {}
+  if (!prev) return;
+  clearBusy();
+  const order = ['turbo', 'small', 'base'];
+  const lower = order[Math.min(order.indexOf(prev.quality) + 1, order.length - 1)];
+  logError(`L'app si è chiusa all'improvviso durante: ${prev.what} (qualità ${prev.quality}). Probabile memoria insufficiente.`);
+  const advice = prev.quality !== 'base'
+    ? ` Ti consiglio la qualità «${QUALITIES[lower][0]}»: tocca Qualità e sceglila.`
+    : ' Chiudi le altre app e schede di Chrome e riprova.';
+  setTimeout(() => showError(
+    `L'ultima volta Loadscribe si è chiusa durante ${prev.what} con la qualità «${QUALITIES[prev.quality]?.[0] || prev.quality}». ` +
+    `Di solito succede quando il telefono non ha abbastanza memoria per quel modello.` + advice), 400);
+}
+
 (async function init() {
   renderSettings();
   renderRecent();
   registerSW();
   gpu = await detectGpu();
   renderSettings();
+  checkPreviousCrash();
   logInfo(`Avvio · WebGPU ${gpu.webgpu ? 'sì' : 'no'} · 16 bit ${gpu.f16 ? 'sì' : 'no'} · multi-thread ${self.crossOriginIsolated ? 'sì' : 'no'}`);
   // App aperta da "Condividi" o file di un'altra app (se supportato)
   if ('launchQueue' in window) {
