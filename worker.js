@@ -89,22 +89,24 @@ async function load({ key, allowWasmTurbo }) {
 }
 
 async function transcribe({ audio, language }) {
-  const opts = {
-    task: 'transcribe',
-    chunk_length_s: 30,
-    stride_length_s: 5,
-    return_timestamps: true,
-  };
+  const short = audio.length <= 30 * 16000;
+  const opts = { task: 'transcribe', return_timestamps: true };
+  // Blocchi fino a 30 s: Whisper li elabora in un colpo solo, senza tagli e ricuciture.
+  if (!short) { opts.chunk_length_s = 30; opts.stride_length_s = 5; }
   if (language) opts.language = language;
   const out = await asr(audio, opts);
-  const chunks = (out.chunks || []).map((c) => ({
-    start: c.timestamp?.[0] ?? 0,
-    end: c.timestamp?.[1] ?? null,
+  const dur = audio.length / 16000;
+  let chunks = (out.chunks || []).map((c) => ({
+    start: Math.min(c.timestamp?.[0] ?? 0, dur),
+    end: Math.min(c.timestamp?.[1] ?? dur, dur),
     text: (c.text || '').trim(),
   })).filter((c) => c.text);
-  if (!chunks.length && out.text?.trim()) {
-    chunks.push({ start: 0, end: audio.length / 16000, text: out.text.trim() });
+  // Se i segmenti hanno perso del testo rispetto al testo completo, uso il testo completo.
+  const joined = chunks.map((c) => c.text).join(' ');
+  if (out.text?.trim() && out.text.trim().length > joined.length * 1.15) {
+    chunks = [{ start: 0, end: dur, text: out.text.trim() }];
   }
+  if (!chunks.length && out.text?.trim()) chunks.push({ start: 0, end: dur, text: out.text.trim() });
   return chunks;
 }
 

@@ -281,15 +281,17 @@ async function* readAudio(file) {
   yield { samples, offset: 0 };
 }
 
-/** Punti di taglio nei silenzi, circa ogni `target` secondi. */
-function silenceCuts(samples, target = 120, search = 8) {
+/** Punti di taglio nelle pause: blocchi di massimo 30 secondi (la finestra nativa di Whisper),
+ *  così non servono sovrapposizioni da ricucire. */
+function silenceCuts(samples, target = 25, search = 4.5, maxLen = 29.5) {
   const cuts = [0];
-  const frame = Math.round(SR * 0.05);
+  const frame = Math.round(SR * 0.04);
   let pos = 0;
-  while (samples.length - pos > (target + 30) * SR) {
-    const center = pos + target * SR;
-    let best = center, bestE = Infinity;
-    for (let s = center - search * SR; s < center + search * SR; s += frame) {
+  while (samples.length - pos > maxLen * SR) {
+    const from = Math.round(pos + (target - search) * SR);
+    const to = Math.min(Math.round(pos + Math.min(target + search, maxLen) * SR), samples.length - frame);
+    let best = Math.round(pos + target * SR), bestE = Infinity;
+    for (let s = from; s < to; s += frame) {
       let e = 0;
       for (let i = s; i < s + frame; i++) e += samples[i] * samples[i];
       if (e < bestE) { bestE = e; best = s + (frame >> 1); }
@@ -353,6 +355,7 @@ async function transcribeFile(file, title) {
         let chunks;
         try {
           chunks = await call('transcribe', { audio: part, language: lang }, [part.buffer]);
+          if (!chunks.length) logInfo(`Nessun parlato tra ${ts(partStart, ',', false)} e ${ts(partStart + partLen, ',', false)}`);
         } catch (err) {
           throw new Error(`Errore nella parte da ${ts(partStart, ',', false)}: ${err.message}`);
         }

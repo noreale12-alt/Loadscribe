@@ -16,7 +16,23 @@ export function removeLoops(text) {
   return text;
 }
 
-/** Pulisce i segmenti: loop, segmenti vuoti e segmenti identici di fila. */
+const norm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
+
+/** Se il testo nuovo ricomincia ripetendo la fine del precedente (≥ 3 parole), toglie la ripetizione. */
+export function trimOverlap(prev, cur) {
+  const a = prev.split(/\s+/), b = cur.split(/\s+/);
+  const max = Math.min(15, a.length, b.length);
+  for (let k = max; k >= 3; k--) {
+    let same = true;
+    for (let i = 0; i < k; i++) {
+      if (norm(a[a.length - k + i]) !== norm(b[i])) { same = false; break; }
+    }
+    if (same) return b.slice(k).join(' ').trim();
+  }
+  return cur;
+}
+
+/** Pulisce i segmenti: loop, segmenti vuoti, segmenti identici e ripetizioni ai bordi. */
 export function cleanSegments(segs) {
   const out = [];
   for (const s of segs) {
@@ -27,7 +43,9 @@ export function cleanSegments(segs) {
       last.end = s.end ?? last.end;
       continue;
     }
-    out.push({ start: s.start, end: s.end ?? s.start, text });
+    const trimmed = last ? trimOverlap(last.text, text) : text;
+    if (!trimmed) { last.end = s.end ?? last.end; continue; }
+    out.push({ start: s.start, end: s.end ?? s.start, text: trimmed });
   }
   return out;
 }
