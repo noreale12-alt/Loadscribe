@@ -124,7 +124,8 @@ export function fixJoins(segs, pause = 0.8) {
   const out = segs.map((s) => ({ ...s }));
   for (let i = 0; i < out.length; i++) {
     // maiuscole a metà frase dentro lo stesso pezzo: "innesco Che formano"
-    out[i].text = out[i].text.replace(/([\p{Ll}\d,])(\s+)(\p{Lu}[\p{Ll}'’]*)/gu, (m, before, sp, word) => {
+    // (?![\p{L}\p{N}]) esclude le sigle: "ONU" non diventa "oNU"
+    out[i].text = out[i].text.replace(/([\p{Ll}\d,])(\s+)(\p{Lu}[\p{Ll}'’]*)(?![\p{L}\p{N}])/gu, (m, before, sp, word) => {
       const bare = word.replace(/['’].*$/, '').toLowerCase();
       return COMMON.has(bare) ? before + sp + word.toLowerCase() : m;
     });
