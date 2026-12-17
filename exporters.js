@@ -143,6 +143,13 @@ export function fixJoins(segs, pause = 0.8) {
       cur.text = lowerFirst(cur.text);
     }
   }
+  // Dopo un punto (non dopo i puntini di sospensione) la frase inizia con la maiuscola.
+  const upper = (t) => t.replace(/^(\s*)(\p{Ll})/u, (m, sp, c) => sp + c.toUpperCase());
+  for (let i = 0; i < out.length; i++) {
+    out[i].text = out[i].text.replace(/((?:^|[^.])[.!?])(\s+)(\p{Ll})/gu, (m, p, sp, c) => p + sp + c.toUpperCase());
+    const prevEnd = i === 0 ? '.' : out[i - 1].text.replace(/\s*\[\?\]\s*$/, '').trim().slice(-3);
+    if (i === 0 || (/[.!?]["»”]?$/.test(prevEnd) && !/\.\.\.$/.test(prevEnd))) out[i].text = upper(out[i].text);
+  }
   return out;
 }
 

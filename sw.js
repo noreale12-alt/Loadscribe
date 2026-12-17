@@ -1,5 +1,5 @@
 // Loadscribe – service worker: funzionamento offline e multi-thread.
-const VERSION = 'loadscribe-v8';
+const VERSION = 'loadscribe-v9';
 const SHELL = [
   './', './index.html', './style.css', './app.js', './worker.js', './exporters.js', './zip.js',
   './store.js', './models.js', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png',
