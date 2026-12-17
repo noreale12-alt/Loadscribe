@@ -16,6 +16,30 @@ export function removeLoops(text) {
   return text;
 }
 
+// Frasi che Whisper "inventa" nei silenzi o a fine blocco (tipiche dei sottotitoli dei video).
+const HALLUCINATIONS = [
+  'grazie a tutti', 'grazie', 'grazie mille', 'grazie per la visione', 'grazie per l\'attenzione',
+  'sottotitoli a cura di qtss', 'sottotitoli creati dalla comunità amara.org', 'iscriviti al canale',
+  'thank you', 'thanks for watching', 'thank you for watching',
+];
+// Solo la prima lettera può essere maiuscola o minuscola; dopo la frase deve iniziarne
+// un'altra (maiuscola) oppure finire il testo: così "grazie a tutti voi" resta.
+const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const H_ALT = HALLUCINATIONS.map((h) => `[${h[0].toUpperCase()}${h[0]}]${esc(h.slice(1))}`).join('|');
+const H_RE = new RegExp(`(^|[.!?…]\\s+|\\s)(?:${H_ALT})(?:[.!?…]+(?=\\s|$)|(?=\\s+\\p{Lu}|\\s*$))`, 'gu');
+
+/** Toglie le frasi inventate. Alla fine della registrazione le lascia: lì possono essere vere. */
+export function removeHallucinations(segs) {
+  const out = [];
+  segs.forEach((s, i) => {
+    const isLast = i >= segs.length - 2;
+    if (isLast) { out.push(s); return; }
+    const text = s.text.replace(H_RE, '$1').replace(/\s{2,}/g, ' ').trim();
+    if (text && !/^[.!?…,\s]*$/.test(text)) out.push({ ...s, text });
+  });
+  return out;
+}
+
 const norm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
 
 /** Se il testo nuovo ricomincia ripetendo la fine del precedente (≥ 3 parole), toglie la ripetizione. */
@@ -47,7 +71,7 @@ export function cleanSegments(segs) {
     if (!trimmed) { last.end = s.end ?? last.end; continue; }
     out.push({ start: s.start, end: s.end ?? s.start, text: trimmed });
   }
-  return out;
+  return removeHallucinations(out);
 }
 
 const SENTENCE_END = /[.?!…]["»”]?$/;
