@@ -10,5 +10,4 @@ workers_dev = true
 keep_vars = true
 
 [ai]
-binding = "AI" 
- 
+binding = "AI"
