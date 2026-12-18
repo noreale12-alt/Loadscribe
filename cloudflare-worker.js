@@ -9,7 +9,7 @@
 // e restituisce il testo con i minutaggi e i valori di sicurezza di ogni frase.
 // Non salva nulla.
 
-const VERSION = 3;
+const VERSION = 4;
 const MODEL = '@cf/openai/whisper-large-v3-turbo';
 
 // Impostazioni contro le parole inventate nei silenzi:
@@ -22,13 +22,15 @@ const STRICT = {
   hallucination_silence_threshold: 2,  // salta i silenzi > 2 s quando sembrano generare testo
 };
 const BASIC = { vad_filter: true, beam_size: 5, condition_on_previous_text: false };
+// Seconda prova quando le impostazioni severe non trovano nulla (es. parlato sopra la musica)
+const LENIENT = { beam_size: 5, condition_on_previous_text: false };
 
 export default {
   async fetch(request, env) {
     const cors = {
       'Access-Control-Allow-Origin': request.headers.get('Origin') || '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-Loadscribe-Key, X-Language',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Loadscribe-Key, X-Language, X-Mode',
       'Access-Control-Max-Age': '86400',
       'Vary': 'Origin',
     };
@@ -50,13 +52,14 @@ export default {
     const audio = await request.text(); // base64 inviato dall'app
     if (!audio) return reply({ error: 'Audio mancante.' }, 400);
     const language = request.headers.get('X-Language') || undefined;
+    const lenient = request.headers.get('X-Mode') === 'lenient';
 
     const run = (opts) => env.AI.run(MODEL, { audio, task: 'transcribe', ...(language ? { language } : {}), ...opts });
 
     try {
-      let r, mode = 'strict';
+      let r, mode = lenient ? 'lenient' : 'strict';
       try {
-        r = await run(STRICT);
+        r = await run(lenient ? LENIENT : STRICT);
       } catch (e) {
         // Se il servizio non accetta qualche impostazione avanzata, riprova con quelle di base.
         if (/neuron|daily|limit|rate|4006|3036|capacity/i.test(String(e?.message || e))) throw e;

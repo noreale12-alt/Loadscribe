@@ -2,7 +2,7 @@
 import { FORMATS, exportFile, exportZip, cleanSegments, paragraphs, fullText, ts, applyConfidence } from './exporters.js';
 import * as store from './store.js';
 import { attempts, requiredFiles, fileUrl, MODELS, CACHE_NAME } from './models.js';
-const BRIDGE_LATEST = 3;
+const BRIDGE_LATEST = 4;
 import { sniffFormat, parseMp4, canDecode, decodeMp4Audio } from './mp4audio.js';
 
 const $ = (s) => document.querySelector(s);
@@ -250,14 +250,14 @@ const blobToBase64 = (blob) => new Promise((resolve, reject) => {
 class DailyLimitError extends Error {}
 let cloudBasicWarned = false;
 
-async function cloudTranscribe(samples, language) {
+async function cloudTranscribe(samples, language, mode = '') {
   const body = await blobToBase64(encodeWav(samples));
   let lastErr;
   for (let attempt = 1; attempt <= 4; attempt++) {
     try {
       const r = await fetch(settings.cloudUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'text/plain', 'X-Loadscribe-Key': settings.cloudKey, 'X-Language': language || '' },
+        headers: { 'Content-Type': 'text/plain', 'X-Loadscribe-Key': settings.cloudKey, 'X-Language': language || '', ...(mode ? { 'X-Mode': mode } : {}) },
         body,
       });
       const data = await r.json().catch(() => ({ error: 'risposta non valida (HTTP ' + r.status + ')' }));
@@ -576,7 +576,7 @@ async function transcribeOnline(file, title) {
   setProgress(0);
   const total = (await mediaDuration(file)) || 0;
   logInfo(`File: "${file.name}" · ${(file.size / 1048576).toFixed(1)} MB · durata ${total ? ts(total, ',', false) : 'sconosciuta'} · online`);
-  const lang = settings.lang || null;
+  let lang = settings.lang || null, mode = '';
   const segments = [];
   let done = 0, blocks = 0;
   const t0 = performance.now();
@@ -587,7 +587,7 @@ async function transcribeOnline(file, title) {
   const sendBlock = async (part, start) => {
     const n = ++blocks;
     if (n === 1 || n % 5 === 0) logInfo(`Invio il blocco ${n} (da ${ts(start, ',', false)})`);
-    const segs = await cloudTranscribe(part, lang);
+    const segs = await cloudTranscribe(part, lang, mode);
     for (const x of segs) segments.push({ ...x, start: start + x.start, end: start + x.end });
     done += part.length / SR;
     const elapsed = (performance.now() - t0) / 1000;
@@ -606,16 +606,28 @@ async function transcribeOnline(file, title) {
     inflight.add(p);
   };
 
-  for await (const { samples, offset } of readAudio(file)) {
-    // blocchi di circa 2 minuti tagliati nelle pause
-    const cuts = silenceCuts(samples, 105, 12, 119);
-    for (let i = 0; i < cuts.length - 1; i++) {
-      await launch(samples.subarray(cuts[i], cuts[i + 1]), offset + cuts[i] / SR);
+  const pass = async () => {
+    for await (const { samples, offset } of readAudio(file)) {
+      // blocchi di circa 2 minuti tagliati nelle pause
+      const cuts = silenceCuts(samples, 105, 12, 119);
+      for (let i = 0; i < cuts.length - 1; i++) {
+        await launch(samples.subarray(cuts[i], cuts[i + 1]), offset + cuts[i] / SR);
+      }
+      if (failure) break;
     }
-    if (failure) break;
+    await Promise.all(inflight);
+    if (failure) throw failure;
+  };
+  await pass();
+  if (!segments.length) {
+    // Le impostazioni severe hanno scartato tutto (musica di sottofondo, lingua diversa da quella scelta…):
+    // riprovo una volta con impostazioni permissive e lingua automatica. I punti dubbi avranno [?].
+    logInfo(`Nessun parlato con le impostazioni severe${lang ? ' e lingua ' + lang : ''}: riprovo in modo permissivo con lingua automatica`);
+    stage('Riprovo con impostazioni permissive…');
+    lang = null; mode = 'lenient'; done = 0; blocks = 0;
+    setProgress(0);
+    await pass();
   }
-  await Promise.all(inflight);
-  if (failure) throw failure;
 
   segments.sort((x, y) => x.start - y.start);
   const conf = applyConfidence(segments);
