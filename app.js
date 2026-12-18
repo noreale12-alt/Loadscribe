@@ -2,6 +2,8 @@
 import { FORMATS, exportFile, exportZip, cleanSegments, paragraphs, fullText, ts, applyConfidence } from './exporters.js';
 import * as store from './store.js';
 import { attempts, requiredFiles, fileUrl, MODELS, CACHE_NAME } from './models.js';
+const BRIDGE_LATEST = 3;
+import { sniffFormat, parseMp4, canDecode, decodeMp4Audio } from './mp4audio.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -68,7 +70,6 @@ const DEFAULTS = {
   lang: 'it', quality: 'auto', timestamps: false, formats: ['txt', 'docx', 'pdf'],
   onlineUrl: 'https://trascrivitutto.streamlit.app', offlineReady: null,
   engine: 'device', cloudUrl: '', cloudKey: '',
-  hermUrl: new URL('../hermnotes/', location.href).href,
 };
 let settings = { ...DEFAULTS };
 try { settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('loadscribe') || '{}') }; } catch (_) {}
@@ -147,7 +148,6 @@ function renderSettings() {
   $('#cloudFields').hidden = !cloud;
   $('#cloudUrlInput').value = settings.cloudUrl;
   $('#cloudKeyInput').value = settings.cloudKey;
-  $('#hermUrlInput').value = settings.hermUrl;
   $('#onlineUrlInput').value = settings.onlineUrl;
 
   $('#langOptions').innerHTML = LANGS.map(([c, n]) =>
@@ -216,7 +216,7 @@ $('#testCloudBtn').addEventListener('click', async () => {
     const data = await r.json().catch(() => ({}));
     if (r.ok && data.ok) {
       logInfo('Server Cloudflare collegato:', data.model, 'versione ponte', data.version || 1);
-      if ((data.version || 1) < 2) toast('Collegato ✓ ma il ponte è vecchio: reincolla il nuovo cloudflare-worker.js per avere i segni [?]', 6500);
+      if ((data.version || 1) < BRIDGE_LATEST) toast('Collegato ✓ ma il ponte è di una versione vecchia: collega il Worker a GitHub (guida CLOUDFLARE.md) e si aggiornerà da solo', 7000);
       else toast('Collegato ✓ Il server Cloudflare risponde');
     }
     else throw new Error(data.error || 'HTTP ' + r.status);
@@ -438,45 +438,88 @@ function mediaDuration(file) {
   });
 }
 
-/** Legge il file a pezzi: gli MP3 vengono divisi in pezzi piccoli (pochi minuti alla volta),
- *  così la memoria non ha picchi anche sui telefoni. */
+/** Chiude ogni pezzo nella pausa più vicina alla fine e passa il resto al pezzo successivo,
+ *  così nessuna parola viene spezzata tra un pezzo e l'altro. */
+async function* smoothPieces(raw) {
+  let offset = 0, carry = null;
+  for await (const { samples: s } of raw) {
+    let samples = s;
+    if (carry) { const j = new Float32Array(carry.length + samples.length); j.set(carry); j.set(samples, carry.length); samples = j; }
+    if (samples.length < SR * 30) { carry = samples; continue; }
+    const cut = quietestPoint(samples, samples.length - 15 * SR, samples.length - SR / 2);
+    yield { samples: samples.subarray(0, cut), offset };
+    offset += cut / SR;
+    carry = samples.slice(cut);
+  }
+  if (carry?.length) yield { samples: carry, offset };
+}
+
+async function decodeWhole(file) {
+  logInfo('Leggo il file intero');
+  try {
+    const samples = await decodeToMono(await file.arrayBuffer());
+    logInfo(`Audio letto: ${(samples.length / SR / 60).toFixed(1)} minuti`);
+    return samples;
+  } catch (e) {
+    const big = file.size > 150 * 1048576;
+    throw new Error(big
+      ? 'Il file è troppo grande per essere letto tutto insieme dal browser. Convertilo in MP3 (o M4A) e riprova.'
+      : 'Questo formato non è leggibile dal browser. Convertilo in MP3 e riprova.');
+  }
+}
+
+/** Legge l'audio a pezzi, in base al formato REALE del file (non al nome). */
 async function* readAudio(file) {
-  const isMp3 = /\.mp3$/i.test(file.name) || file.type === 'audio/mpeg';
-  const PIECE = 3 * 1024 * 1024; // ~3 MB di MP3 ≈ 3 minuti a 128 kbps
-  if (isMp3 && file.size > PIECE * 1.3) {
-    // Ogni pezzo viene chiuso nella pausa più vicina alla fine: la parte restante passa
-    // al pezzo successivo, così nessuna parola viene spezzata a metà.
-    let offset = 0, n = 0, carry = null;
-    const tot = Math.ceil(file.size / PIECE);
-    for (let pos = 0; pos < file.size; pos += PIECE) {
-      n++;
-      logInfo(`Leggo il pezzo ${n} di ${tot}`);
-      const buf = await file.slice(pos, Math.min(file.size, pos + PIECE)).arrayBuffer();
-      let samples;
-      try { samples = await decodeToMono(buf); } catch (e) { logError(`Pezzo ${n} non leggibile, lo salto`, e); continue; }
-      if (carry) { const joined = new Float32Array(carry.length + samples.length); joined.set(carry); joined.set(samples, carry.length); samples = joined; }
-      const last = pos + PIECE >= file.size;
-      if (last || samples.length < SR * 30) { yield { samples, offset }; offset += samples.length / SR; carry = null; continue; }
-      const cut = quietestPoint(samples, samples.length - 15 * SR, samples.length - SR / 2);
-      yield { samples: samples.subarray(0, cut), offset };
-      offset += cut / SR;
-      carry = samples.slice(cut);
+  const fmt = await sniffFormat(file);
+  logInfo(`Formato reale del file: ${fmt.toUpperCase()}${/\.mp3$/i.test(file.name) && fmt !== 'mp3' ? ' (il nome dice .mp3, ma non lo è)' : ''}`);
+
+  // MP4, M4A, MOV e video: lettura a flusso della sola traccia audio
+  if (fmt === 'mp4') {
+    try {
+      const info = await parseMp4(file);
+      logInfo(`Traccia audio: ${info.codec || info.format} · ${info.sampleRate} Hz · ${info.channels} canali · ${(info.duration / 60).toFixed(1)} min`);
+      if (await canDecode(info)) {
+        let last = 0;
+        yield* smoothPieces(decodeMp4Audio(file, info, {
+          onProgress: (f) => { if (f - last >= 0.1) { last = f; logInfo(`Lettura audio ${Math.round(f * 100)}%`); } },
+        }));
+        return;
+      }
+      logInfo('Il dispositivo non decodifica questa traccia a flusso: provo la lettura intera');
+    } catch (e) {
+      logError('Lettura a flusso non riuscita, provo la lettura intera', e);
     }
-    if (carry?.length) yield { samples: carry, offset };
+    yield { samples: await decodeWhole(file), offset: 0 };
     return;
   }
-  logInfo('Leggo il file intero');
-  let samples;
-  try {
-    samples = await decodeToMono(await file.arrayBuffer());
-  } catch (e) {
-    throw new Error(
-      e?.name === 'EncodingError' || /decode/i.test(e?.message || '')
-        ? 'Questo formato non è leggibile dal browser. Convertilo in MP3 e riprova.'
-        : 'Memoria insufficiente per questo file. Convertilo in MP3 (più leggero) e riprova.');
+
+  // MP3 veri: pezzi da ~3 MB letti uno alla volta
+  const PIECE = 3 * 1024 * 1024;
+  if (fmt === 'mp3' && file.size > PIECE * 1.3) {
+    const tot = Math.ceil(file.size / PIECE);
+    let fails = 0, ok = 0;
+    async function* mp3Pieces() {
+      for (let pos = 0, n = 1; pos < file.size; pos += PIECE, n++) {
+        logInfo(`Leggo il pezzo ${n} di ${tot}`);
+        const buf = await file.slice(pos, Math.min(file.size, pos + PIECE)).arrayBuffer();
+        try { const samples = await decodeToMono(buf); ok++; yield { samples }; }
+        catch (e) {
+          fails++;
+          logError(`Pezzo ${n} non leggibile`, e);
+          if (!ok && fails >= 2) throw Object.assign(new Error('pezzi illeggibili'), { fallback: true });
+        }
+      }
+    }
+    try {
+      yield* smoothPieces(mp3Pieces());
+      return;
+    } catch (e) {
+      if (!e.fallback) throw e;
+      logInfo('I pezzi non si leggono separatamente: provo la lettura intera');
+    }
   }
-  logInfo(`Audio letto: ${(samples.length / SR / 60).toFixed(1)} minuti`);
-  yield { samples, offset: 0 };
+
+  yield { samples: await decodeWhole(file), offset: 0 };
 }
 
 /** Punto più silenzioso tra due posizioni (in campioni). */
@@ -577,7 +620,7 @@ async function transcribeOnline(file, title) {
   segments.sort((x, y) => x.start - y.start);
   const conf = applyConfidence(segments);
   if (conf.scored) logInfo(`Sicurezza: ${conf.dropped} frasi di silenzio tolte, ${conf.marked} punti incerti segnati con [?]`);
-  else logInfo('Il server non ha restituito i valori di sicurezza: aggiorna il codice del ponte (versione 2) per avere i segni [?]');
+  else if (segments.length) logInfo('Il server non ha restituito i valori di sicurezza: il ponte è vecchio: collegalo a GitHub (guida CLOUDFLARE.md) per averlo sempre aggiornato');
   const clean = cleanSegments(conf.segs);
   if (!clean.length) throw new Error('Non ho trovato parlato in questo file.');
   const rec = {
@@ -824,50 +867,6 @@ $('#shareBtn').addEventListener('click', async () => {
     else if (navigator.share) await navigator.share({ title: current.title, text: fullText(current) });
     else { await navigator.clipboard.writeText(fullText(current)); toast('Condivisione non disponibile: testo copiato'); }
   } catch (_) { /* annullata dall'utente */ }
-});
-
-/* ------------------------------------------------------------------ Herm Notes */
-// «Studia»: apre Herm Notes con la trascrizione nell'indirizzo, dopo il # (compressa).
-// La parte dopo # non viene mai inviata a nessun server: passa da un'app all'altra nel dispositivo.
-async function hermLink(rec) {
-  const json = JSON.stringify({
-    title: rec.title, source: rec.source, duration: rec.duration, language: rec.language, model: rec.model,
-    createdAt: rec.createdAt, segments: rec.segments.map((x) => ({ start: x.start, end: x.end, text: x.text })),
-  });
-  let bytes = new TextEncoder().encode(json), tag = 'ls0.';
-  if ('CompressionStream' in window) {
-    const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
-    bytes = new Uint8Array(await new Response(stream).arrayBuffer());
-    tag = 'ls1.';
-  }
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  const b64 = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  return settings.hermUrl.replace(/#.*$/, '') + '#' + tag + b64;
-}
-$('#hermUrlInput').addEventListener('change', (e) => {
-  let v = e.target.value.trim();
-  if (v && !/^https?:\/\//i.test(v)) v = 'https://' + v;
-  if (v && !v.endsWith('/') && !/\.html?$/.test(v)) v += '/';
-  settings.hermUrl = v || DEFAULTS.hermUrl; saveSettings(); renderSettings();
-});
-$('#studiaBtn').addEventListener('click', async () => {
-  if (!current) return;
-  const win = window.open('about:blank', '_blank'); // aperta subito, così il browser non la blocca
-  try {
-    const url = await hermLink(current);
-    if (url.length > 1900000) { // trascrizione lunghissima: si passa dal file
-      win?.close();
-      downloadBlob(await exportFile(current, 'json', false));
-      toast('Trascrizione molto lunga: ho scaricato il file JSON. Caricalo in Herm Notes con «Aggiungi → File».', 7000);
-      return;
-    }
-    if (win) win.location.href = url; else location.href = url;
-    logInfo('Inviata a Herm Notes', `${Math.round(url.length / 1024)} KB`);
-  } catch (e) {
-    win?.close();
-    showError('Non sono riuscita ad aprire Herm Notes: ' + e.message, e);
-  }
 });
 
 /* ------------------------------------------------------------------ Archivio */

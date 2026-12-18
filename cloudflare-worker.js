@@ -9,7 +9,7 @@
 // e restituisce il testo con i minutaggi e i valori di sicurezza di ogni frase.
 // Non salva nulla.
 
-const VERSION = 2;
+const VERSION = 3;
 const MODEL = '@cf/openai/whisper-large-v3-turbo';
 
 // Impostazioni contro le parole inventate nei silenzi:

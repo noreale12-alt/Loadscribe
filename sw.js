@@ -2,7 +2,7 @@
 const VERSION = 'loadscribe-v10';
 const SHELL = [
   './', './index.html', './style.css', './app.js', './worker.js', './exporters.js', './zip.js',
-  './store.js', './models.js', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png',
+  './store.js', './models.js', './mp4audio.js', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png',
   './icon-maskable-512.png', './apple-touch-icon.png',
 ];
 // Librerie esterne: salvate al primo uso, poi lette dalla memoria del dispositivo.

@@ -47,9 +47,23 @@ Fatto: da ora **Trascrivi file** usa il server. Senza internet, Loadscribe passa
 
 ---
 
-## Aggiornare il ponte
-Quando ricevi un nuovo `cloudflare-worker.js`, apri il Worker su Cloudflare, premi **Edit code**, sostituisci tutto il codice con quello nuovo e premi **Deploy**. Collegamento AI e chiave restano come sono.
-Per sapere quale versione hai, in Loadscribe premi **Prova collegamento**: se il ponte è vecchio, te lo segnala.
+## Aggiornamento automatico (da fare una volta sola)
+Collegando il Worker al repository GitHub di Loadscribe, il ponte si aggiorna **da solo** ogni volta che carichi su GitHub i file nuovi dell'app: non devi più incollare il codice a mano.
+
+1. Controlla che nel repository ci siano **`cloudflare-worker.js`** e **`wrangler.toml`** (sono nel pacchetto).
+2. Su Cloudflare apri il Worker `loadscribe` → **Settings** → **Build** (a volte **Builds**) → **Connect**.
+3. Scegli **GitHub**, autorizza Cloudflare e seleziona il repository **Loadscribe**, ramo **main**.
+4. Lascia i campi così:
+   - **Build command**: vuoto
+   - **Deploy command**: `npx wrangler deploy`
+   - **Root directory** (o *Path*): `/`
+5. Premi **Connect** (o **Save**). Parte subito la prima installazione: dopo un minuto in **Deployments** deve comparire "Success".
+6. In Loadscribe premi **Prova collegamento**: deve dire "Collegato ✓" senza avvisi sul ponte vecchio.
+
+La chiave `LOADSCRIBE_KEY` e il collegamento AI restano dove sono: il file `wrangler.toml` dice a Cloudflare di non toccarli.
+Se la build fallisce con un errore sul **nome**, il Worker su Cloudflare deve chiamarsi esattamente come la riga `name` di `wrangler.toml` (`loadscribe`).
+
+Senza questo collegamento puoi sempre aggiornare a mano: **Edit code**, sostituisci tutto con il nuovo `cloudflare-worker.js`, **Deploy**.
 
 ## Se qualcosa non va
 | Messaggio | Cosa fare |
@@ -58,7 +72,7 @@ Per sapere quale versione hai, in Loadscribe premi **Prova collegamento**: se il
 | "Manca il collegamento Workers AI con nome AI" | Ripeti il punto 4: il nome deve essere `AI`, in maiuscolo. |
 | "Manca il segreto LOADSCRIBE_KEY" | Ripeti il punto 5. |
 | "Hai finito i minuti gratuiti di oggi" | Hai superato le circa 3 ore e mezza giornaliere. Usa il motore **Dispositivo** o aspetta il giorno dopo. |
-| Niente segni [?] nel testo | Il ponte è la versione vecchia: vedi "Aggiornare il ponte". |
+| Niente segni [?] nel testo | Il ponte è la versione vecchia: vedi "Aggiornamento automatico". |
 | Altri errori | Impostazioni → **Registro errori** → **Copia**, e manda il testo a chi ti aiuta. |
 
 Le voci del pannello di Cloudflare possono cambiare leggermente nome nel tempo; i passaggi restano gli stessi.

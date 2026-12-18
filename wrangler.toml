@@ -1,0 +1,13 @@
+# Configurazione del ponte Cloudflare di Loadscribe.
+# Serve solo a Cloudflare: quando colleghi questo repository al Worker
+# (Impostazioni > Build > Connetti), ogni volta che carichi su GitHub un nuovo
+# cloudflare-worker.js il ponte si aggiorna da solo.
+name = "loadscribe"
+main = "cloudflare-worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+# non cancellare le variabili messe a mano nel pannello (la chiave resta dov'è)
+keep_vars = true
+
+[ai]
+binding = "AI"
