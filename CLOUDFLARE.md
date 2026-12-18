@@ -65,13 +65,26 @@ Se la build fallisce con un errore sul **nome**, il Worker su Cloudflare deve ch
 
 Senza questo collegamento puoi sempre aggiornare a mano: **Edit code**, sostituisci tutto con il nuovo `cloudflare-worker.js`, **Deploy**.
 
+## Groq di riserva (facoltativo, gratis)
+Quando i minuti di Cloudflare finiscono, Loadscribe può continuare con **Groq**, che ha una quota gratuita separata: circa **2 ore di audio all'ora e 8 ore al giorno**. Se finiscono anche quelli, continua da sola con il motore del **dispositivo**. Non deve mai fermarsi a metà file.
+
+1. Su **console.groq.com** → **API Keys** → **Create API Key**. Puoi anche riusare la chiave che hai già messo in TrascriviTutto. Non incollarla mai in una chat.
+2. Su Cloudflare apri il Worker `loadscribe` → **Settings** → **Variables and Secrets** → **Add**:
+   - Tipo: **Secret**
+   - Nome: `GROQ_KEY`
+   - Valore: la chiave di Groq
+3. Premi **Deploy** o **Save**.
+4. In Loadscribe premi **Prova collegamento**: deve dire **"Cloudflare risponde, con Groq di riserva"**.
+
+La chiave di Groq resta su Cloudflare: il telefono non la vede mai.
+
 ## Se qualcosa non va
 | Messaggio | Cosa fare |
 |---|---|
 | "Chiave non valida" | La chiave in Loadscribe e il segreto `LOADSCRIBE_KEY` devono essere identici. Ricopiala e salva di nuovo su Cloudflare (**Deploy**). |
 | "Manca il collegamento Workers AI con nome AI" | Ripeti il punto 4: il nome deve essere `AI`, in maiuscolo. |
 | "Manca il segreto LOADSCRIBE_KEY" | Ripeti il punto 5. |
-| "Hai finito i minuti gratuiti di oggi" | Hai superato le circa 3 ore e mezza giornaliere. Usa il motore **Dispositivo** o aspetta il giorno dopo. |
+| "Minuti gratuiti di Cloudflare finiti per oggi: continuo con…" | Non devi fare nulla: Loadscribe passa a Groq (se configurato) o al motore del dispositivo. Cloudflare torna disponibile all'01:00 italiana (alle 02:00 con l'ora legale). |
 | Niente segni [?] nel testo | Il ponte è la versione vecchia: vedi "Aggiornamento automatico". |
 | Altri errori | Impostazioni → **Registro errori** → **Copia**, e manda il testo a chi ti aiuta. |
 

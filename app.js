@@ -2,7 +2,7 @@
 import { FORMATS, exportFile, exportZip, cleanSegments, paragraphs, fullText, ts, applyConfidence } from './exporters.js';
 import * as store from './store.js';
 import { attempts, requiredFiles, fileUrl, MODELS, CACHE_NAME } from './models.js';
-const BRIDGE_LATEST = 4;
+const BRIDGE_LATEST = 5;
 import { sniffFormat, parseMp4, canDecode, decodeMp4Audio } from './mp4audio.js';
 
 const $ = (s) => document.querySelector(s);
@@ -215,9 +215,9 @@ $('#testCloudBtn').addEventListener('click', async () => {
     const r = await fetch(settings.cloudUrl, { headers: { 'X-Loadscribe-Key': settings.cloudKey } });
     const data = await r.json().catch(() => ({}));
     if (r.ok && data.ok) {
-      logInfo('Server Cloudflare collegato:', data.model, 'versione ponte', data.version || 1);
+      logInfo('Server Cloudflare collegato:', data.model, 'versione ponte', data.version || 1, '· Groq di riserva:', data.groq ? 'sì' : 'no');
       if ((data.version || 1) < BRIDGE_LATEST) toast('Collegato ✓ ma il ponte è di una versione vecchia: collega il Worker a GitHub (guida CLOUDFLARE.md) e si aggiornerà da solo', 7000);
-      else toast('Collegato ✓ Il server Cloudflare risponde');
+      else toast(data.groq ? 'Collegato ✓ Cloudflare risponde, con Groq di riserva' : 'Collegato ✓ Il server Cloudflare risponde', 5000);
     }
     else throw new Error(data.error || 'HTTP ' + r.status);
   } catch (e) {
@@ -247,17 +247,27 @@ const blobToBase64 = (blob) => new Promise((resolve, reject) => {
   r.readAsDataURL(blob);
 });
 
-class DailyLimitError extends Error {}
+class DailyLimitError extends Error {
+  constructor(msg, provider = 'cf', until = 0) { super(msg); this.provider = provider; this.until = until; }
+}
 let cloudBasicWarned = false;
+const nextUtcMidnight = () => { const d = new Date(); d.setUTCHours(24, 0, 0, 0); return d.getTime(); };
+const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
-async function cloudTranscribe(samples, language, mode = '') {
-  const body = await blobToBase64(encodeWav(samples));
-  let lastErr;
+/** Manda un blocco al ponte. provider: 'cf' (Workers AI) oppure 'groq' (attraverso lo stesso ponte). */
+async function cloudTranscribe(samples, language, mode = '', provider = 'cf') {
+  const wav = encodeWav(samples);
+  const body = provider === 'groq' ? wav : await blobToBase64(wav);
+  let lastErr, waits = 0;
   for (let attempt = 1; attempt <= 4; attempt++) {
     try {
       const r = await fetch(settings.cloudUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'text/plain', 'X-Loadscribe-Key': settings.cloudKey, 'X-Language': language || '', ...(mode ? { 'X-Mode': mode } : {}) },
+        headers: {
+          'Content-Type': provider === 'groq' ? 'audio/wav' : 'text/plain',
+          'X-Loadscribe-Key': settings.cloudKey, 'X-Language': language || '',
+          ...(mode ? { 'X-Mode': mode } : {}), ...(provider === 'groq' ? { 'X-Engine': 'groq' } : {}),
+        },
         body,
       });
       const data = await r.json().catch(() => ({ error: 'risposta non valida (HTTP ' + r.status + ')' }));
@@ -274,7 +284,19 @@ async function cloudTranscribe(samples, language, mode = '') {
       }
       const msg = data.error || 'HTTP ' + r.status;
       if (r.status === 401) throw Object.assign(new Error('La chiave del server non corrisponde: controllala in Motore e su Cloudflare.'), { fatal: true });
-      if (/neuron|daily|4006/i.test(msg)) throw new DailyLimitError('Hai finito i minuti gratuiti di oggi su Cloudflare (circa 3 ore e mezza al giorno). Si azzerano all\'01:00 italiana (alle 02:00 con l\'ora legale): intanto puoi usare il motore Dispositivo.');
+      if (provider === 'groq') {
+        if (r.status === 501) throw new DailyLimitError('Groq non è configurato sul ponte', 'groq', Date.now() + 3600e3);
+        if (r.status === 429) {
+          const wait = data.retryAfter || 20;
+          if (/per day|ASD|RPD/i.test(msg) || wait > 150) {
+            throw new DailyLimitError('Minuti gratuiti di Groq finiti per ora', 'groq', Date.now() + Math.max(wait, 300) * 1000);
+          }
+          // limite al minuto: aspetto e riprovo senza contare il tentativo
+          if (waits++ < 12) { logInfo(`Groq chiede una pausa di ${wait} s`); await sleep(wait * 1000 + 500); attempt--; continue; }
+        }
+      } else if (/neuron|daily|4006/i.test(msg)) {
+        throw new DailyLimitError('Minuti gratuiti di Cloudflare finiti per oggi', 'cf', nextUtcMidnight());
+      }
       lastErr = new Error(msg);
       logError(`Server: tentativo ${attempt}/4 non riuscito`, msg);
     } catch (e) {
@@ -282,9 +304,29 @@ async function cloudTranscribe(samples, language, mode = '') {
       lastErr = e;
       logError(`Rete: tentativo ${attempt}/4 non riuscito`, e);
     }
-    await new Promise((res) => setTimeout(res, 1500 * attempt * attempt));
+    await sleep(1500 * attempt * attempt);
   }
   throw new Error('Il server Cloudflare non risponde: ' + (lastErr?.message || 'errore sconosciuto'));
+}
+
+/** Trascrive un blocco con il motore del dispositivo (uno alla volta). */
+let deviceQueue = Promise.resolve();
+function deviceTranscribe(samples, language) {
+  const job = deviceQueue.then(async () => {
+    await ensureEngine((ev) => { if (ev.kind === 'download') stage('Scarico il motore del dispositivo…', `${fmtMB(ev.loaded)} di ${fmtMB(ev.total)}`); });
+    const out = [];
+    const cuts = silenceCuts(samples);
+    for (let i = 0; i < cuts.length - 1; i++) {
+      if (cancelled) throw new Error('annullato');
+      const part = samples.slice(cuts[i], cuts[i + 1]);
+      const st = cuts[i] / SR, len = part.length / SR;
+      const chunks = await call('transcribe', { audio: part, language }, [part.buffer]);
+      for (const c of chunks) out.push({ start: st + c.start, end: st + (c.end ?? len), text: c.text });
+    }
+    return out;
+  });
+  deviceQueue = job.catch(() => {});
+  return job;
 }
 
 /** Esegue i lavori in parallelo (al massimo `n` insieme). */
@@ -579,6 +621,41 @@ async function transcribeOnline(file, title) {
   let lang = settings.lang || null, mode = '';
   const segments = [];
   let done = 0, blocks = 0;
+  // Quale servizio usare: Cloudflare, poi Groq (se configurato sul ponte), poi il dispositivo.
+  let hasGroq = false;
+  try {
+    const g = await fetch(settings.cloudUrl, { headers: { 'X-Loadscribe-Key': settings.cloudKey } }).then((r) => r.json());
+    hasGroq = !!g.groq;
+  } catch (_) {}
+  const now = Date.now();
+  let provider = (settings.cfOffUntil || 0) > now
+    ? (hasGroq && (settings.groqOffUntil || 0) <= now ? 'groq' : 'device')
+    : 'cf';
+  const used = new Set();
+  const names = { cf: 'Cloudflare', groq: 'Groq', device: 'motore del dispositivo' };
+  if (provider !== 'cf') logInfo(`Minuti di Cloudflare già finiti oggi: uso ${names[provider]}`);
+  const switchFrom = (e) => {
+    if (e.provider === 'cf') { settings.cfOffUntil = e.until; }
+    else { settings.groqOffUntil = e.until; }
+    saveSettings();
+    const next = e.provider === 'cf' && hasGroq && (settings.groqOffUntil || 0) <= Date.now() ? 'groq' : 'device';
+    if (provider !== next) {
+      logInfo(`${e.message}: continuo con ${names[next]}`);
+      toast(`${e.message}: continuo con ${names[next]}`, 5000);
+      provider = next;
+    }
+  };
+  const transcribeBlock = async (part) => {
+    for (;;) {
+      if (provider === 'device') return deviceTranscribe(part, lang);
+      const p = provider;
+      try { return await cloudTranscribe(part, lang, mode, p); }
+      catch (e) {
+        if (!(e instanceof DailyLimitError)) throw e;
+        if (provider === p) switchFrom(e);
+      }
+    }
+  };
   const t0 = performance.now();
 
   // Sempre 3 blocchi in viaggio: mentre il server lavora, l'app legge già il pezzo successivo.
@@ -587,14 +664,15 @@ async function transcribeOnline(file, title) {
   const sendBlock = async (part, start) => {
     const n = ++blocks;
     if (n === 1 || n % 5 === 0) logInfo(`Invio il blocco ${n} (da ${ts(start, ',', false)})`);
-    const segs = await cloudTranscribe(part, lang, mode);
+    const segs = await transcribeBlock(part);
+    used.add(provider);
     for (const x of segs) segments.push({ ...x, start: start + x.start, end: start + x.end });
     done += part.length / SR;
     const elapsed = (performance.now() - t0) / 1000;
     const rate = done / Math.max(elapsed, 0.1);
     setProgress(total ? (done / total) * 100 : Math.min(95, done / 6),
       total ? `${fmtEta((total - done) / rate)} · ${rate.toFixed(0)}×` : `${rate.toFixed(0)}×`);
-    stage('Trascrivo online…', `${ts(done, ',', false)} di ${total ? ts(total, ',', false) : '?'} · Cloudflare`);
+    stage(provider === 'device' ? 'Trascrivo sul dispositivo…' : 'Trascrivo online…', `${ts(done, ',', false)} di ${total ? ts(total, ',', false) : '?'} · ${names[provider]}`);
     segments.sort((x, y) => x.start - y.start);
     $('#liveText').textContent = segments.slice(-12).map((x) => x.text).join(' ');
   };
@@ -639,7 +717,7 @@ async function transcribeOnline(file, title) {
     uncertain: clean.reduce((n, x) => n + (x.text.match(/\[\?\]/g) || []).length, 0),
     id: String(Date.now()), title, source: file.name,
     duration: total || clean[clean.length - 1].end,
-    language: lang || 'automatica', model: 'Online veloce', createdAt: Date.now(), segments: clean,
+    language: lang || 'automatica', model: ['Online veloce', used.has('groq') && 'Groq', used.has('device') && 'dispositivo'].filter(Boolean).join(' + '), createdAt: Date.now(), segments: clean,
   };
   await store.save(rec);
   logInfo(`Completato online: ${clean.length} segmenti in ${((performance.now() - t0) / 1000).toFixed(0)} s`);

@@ -4,12 +4,17 @@
 // Servono:
 //   • un collegamento "Workers AI" con nome  AI
 //   • un segreto con nome  LOADSCRIBE_KEY  (la stessa chiave che metti in Loadscribe)
+// Facoltativo:
+//   • un segreto con nome  GROQ_KEY  (chiave gratuita di console.groq.com): quando i minuti
+//     di Cloudflare finiscono, Loadscribe passa a Groq attraverso questo ponte.
 //
 // Riceve da Loadscribe un pezzo di audio (codificato in base64, come testo semplice)
 // e restituisce il testo con i minutaggi e i valori di sicurezza di ogni frase.
 // Non salva nulla.
 
-const VERSION = 4;
+const VERSION = 5;
+const GROQ_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
+const GROQ_MODEL = 'whisper-large-v3-turbo';
 const MODEL = '@cf/openai/whisper-large-v3-turbo';
 
 // Impostazioni contro le parole inventate nei silenzi:
@@ -30,7 +35,7 @@ export default {
     const cors = {
       'Access-Control-Allow-Origin': request.headers.get('Origin') || '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-Loadscribe-Key, X-Language, X-Mode',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Loadscribe-Key, X-Language, X-Mode, X-Engine',
       'Access-Control-Max-Age': '86400',
       'Vary': 'Origin',
     };
@@ -46,8 +51,37 @@ export default {
     if (!env.AI) return reply({ error: 'Manca il collegamento Workers AI con nome AI.' }, 500);
 
     // Prova di collegamento dall'app
-    if (request.method === 'GET') return reply({ ok: true, model: MODEL, version: VERSION });
+    if (request.method === 'GET') return reply({ ok: true, model: MODEL, version: VERSION, groq: !!env.GROQ_KEY });
     if (request.method !== 'POST') return reply({ error: 'Metodo non supportato.' }, 405);
+
+    // Groq: l'audio arriva già come WAV binario e viene inoltrato così com'è.
+    if (request.headers.get('X-Engine') === 'groq') {
+      if (!env.GROQ_KEY) return reply({ error: 'Manca il segreto GROQ_KEY nelle impostazioni del Worker.', provider: 'groq' }, 501);
+      const fd = new FormData();
+      fd.append('file', new Blob([await request.arrayBuffer()], { type: 'audio/wav' }), 'audio.wav');
+      fd.append('model', GROQ_MODEL);
+      fd.append('response_format', 'verbose_json');
+      fd.append('temperature', '0');
+      const lang = request.headers.get('X-Language');
+      if (lang) fd.append('language', lang);
+      const g = await fetch(GROQ_URL, { method: 'POST', headers: { Authorization: 'Bearer ' + env.GROQ_KEY }, body: fd });
+      if (!g.ok) {
+        const t = await g.text();
+        let msg = t; try { msg = JSON.parse(t).error?.message || t; } catch (_) {}
+        return reply({ error: 'Groq: ' + String(msg).slice(0, 400), provider: 'groq',
+          retryAfter: Number(g.headers.get('retry-after')) || null }, g.status === 429 ? 429 : 502);
+      }
+      const r = await g.json();
+      const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null);
+      return reply({
+        version: VERSION, mode: 'groq', provider: 'groq', text: r.text || '',
+        segments: (r.segments || []).map((x) => ({
+          start: x.start, end: x.end, text: x.text,
+          avg_logprob: num(x.avg_logprob), no_speech_prob: num(x.no_speech_prob),
+          compression_ratio: num(x.compression_ratio), temperature: num(x.temperature), words: null,
+        })),
+      });
+    }
 
     const audio = await request.text(); // base64 inviato dall'app
     if (!audio) return reply({ error: 'Audio mancante.' }, 400);
